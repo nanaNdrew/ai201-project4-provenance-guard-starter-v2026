@@ -263,24 +263,20 @@ $ curl "http://127.0.0.1:5000/log?limit=3"
 
 ## Rate Limiting
 
-**My limits:** ___ per minute, ___ per day
+**My limits:** 10 per minute, 200 per day
 
 **Why those numbers and not others:**
-<!-- Think about two people: a real writer submitting their own work a few
-     times an hour, and a script sending a thousand variations to map your
-     thresholds. Your numbers have to be liveable for the first and hostile to
-     the second. -->
+A genuine human writer submitting their own work will submit a draft, read feedback, revise, and resubmit at most a few times in an hour. Ten requests per minute provides more than enough headroom for any human author or rapid draft resubmission without ever interfering with legitimate workflow. Meanwhile, an automated script trying to map decision boundaries or bruteforce threshold edge cases needs thousands of variations—a limit of 10/minute and 200/day makes high-throughput fuzzing impractical.
 
-**What a caller counts as:** <!-- per address, or per creator_id? They fail
-differently — one script can look like a thousand callers, and one household
-can look like one. -->
+**What a caller counts as:**
+A caller counts primarily by `creator_id` (parsed from the request body), with a graceful fallback to the remote client IP address (`get_remote_address()`) if `creator_id` is missing, blank, or non-string. Counting by `creator_id` ensures that multiple students or writers working behind a shared NAT or school Wi-Fi network do not block each other, while falling back to IP prevents an adversary from bypassing limits simply by spoofing a fresh `creator_id` on every request.
 
 **The run of status codes when I pushed past it:**
 
 <!-- python run_attacks.py --flood 15 -->
 
 ```
-
+200 200 200 200 200 200 200 200 200 200 429 429 429 429 429
 ```
 
 ---
