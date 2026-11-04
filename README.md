@@ -105,8 +105,13 @@ It cannot read meaning or semantics. Because it only measures surface structure,
      signals disagree? -->
 
 **The rule:**
+The rule calculates a base weighted average of the model signal (perplexity under GPT-2) and the style signal (syntactic sentence spread, vocabulary diversity, and expressive punctuation). However, because disagreement between signals represents fundamental ambiguity rather than clarity, the rule applies a disagreement damping mechanism: whenever the absolute difference between `model_score` and `style_score` exceeds 0.30, the combined score is pulled toward the unsure midpoint (0.50) proportionally to the split. This prevents a single adversarial or blind-spot signal from driving an erroneous high-confidence classification when the other signal strongly disagrees.
 
 **The numbers:**
+- Base weights: $w_{\text{model}} = 0.50$, $w_{\text{style}} = 0.50$ (configured in `config.py`).
+- Formula: $S_{\text{base}} = (0.50 \times \text{model\_score}) + (0.50 \times \text{style\_score})$.
+- Disagreement threshold: $\Delta_{\text{thresh}} = 0.30$.
+- Damping adjustment: If $|\text{model\_score} - \text{style\_score}| > 0.30$, pull = $(|\text{model\_score} - \text{style\_score}| - 0.30) \times 0.25$, adjusting $S_{\text{base}}$ toward 0.50.
 
 **Where it lives:** `scoring.py::combine_signals`
 
@@ -114,6 +119,12 @@ It cannot read meaning or semantics. Because it only measures surface structure,
      somewhere else, say where. -->
 
 **A case where my two signals split, and what my rule does with it:**
+*Example: Lightly-edited AI text*
+An AI-generated passage was lightly revised to swap out characteristic LLM transition phrases and vocabulary with simpler, conversational words, but preserved the uniform, metronomic sentence structures of the original generation.
+- `model_score`: **0.4336** (GPT-2 finds the common words predictable and doesn't see typical AI buzzwords, pulling toward human).
+- `style_score`: **0.7051** (Sentence length spread is only 0.1846 with no expressive punctuation, flagging strong mechanical AI uniformity).
+- Disagreement: $|0.4336 - 0.7051| = 0.2715$.
+- What the rule does: The combined score computes to **0.5694**, placing the submission squarely in the `unsure` band ($0.35 \dots 0.65$). The rule refuses to award an unearned "human" label while avoiding a false high-confidence accusation, ensuring the submission is appropriately marked for human review.
 
 
 

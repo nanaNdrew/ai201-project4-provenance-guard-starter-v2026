@@ -220,10 +220,12 @@ def submit():
         return jsonify({"error": "bad_request", "message": str(exc)}), 400
 
     content_id = str(uuid.uuid4())
-    style_score = 0.0
-    guess = "ai" if model_score >= config.AI_THRESHOLD else ("human" if model_score <= config.HUMAN_THRESHOLD else "unsure")
-    confidence = round(abs(model_score - 0.5) * 2, 2)
-    label = f"Initial assessment: {guess} (confidence: {confidence})"
+    style_score = stylometry.style_signal(text)
+    combined_score = scoring.combine_signals(model_score, style_score)
+
+    guess = "ai" if combined_score >= config.AI_THRESHOLD else ("human" if combined_score <= config.HUMAN_THRESHOLD else "unsure")
+    confidence = round(abs(combined_score - 0.5) * 2, 2)
+    label = f"Assessment: {guess} (confidence: {confidence})"
 
     audit.log_decision(
         content_id=content_id,
@@ -231,7 +233,7 @@ def submit():
         guess=guess,
         model_score=model_score,
         style_score=style_score,
-        combined_score=model_score,
+        combined_score=combined_score,
         label=label,
         status="decided",
     )
@@ -243,6 +245,7 @@ def submit():
         "label": label,
         "model_score": model_score,
         "style_score": style_score,
+        "combined_score": combined_score,
     }), 200
 
 
