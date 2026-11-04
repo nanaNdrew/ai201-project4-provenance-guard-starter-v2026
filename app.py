@@ -223,9 +223,8 @@ def submit():
     style_score = stylometry.style_signal(text)
     combined_score = scoring.combine_signals(model_score, style_score)
 
-    guess = "ai" if combined_score >= config.AI_THRESHOLD else ("human" if combined_score <= config.HUMAN_THRESHOLD else "unsure")
+    guess, label = scoring.score_to_label(combined_score)
     confidence = round(abs(combined_score - 0.5) * 2, 2)
-    label = f"Assessment: {guess} (confidence: {confidence})"
 
     audit.log_decision(
         content_id=content_id,
@@ -252,31 +251,47 @@ def submit():
 @app.post("/appeal")
 def appeal():
     """
-    A writer says you got it wrong. ← TODO — Milestone 5
+    A writer says you got it wrong.
 
     Expects JSON:
         {"content_id": "...", "reasoning": "..."}
 
-    Should:
-      1. Check the content_id actually exists — `audit.entries_for(id)` tells
-         you. A typo here fails silently and looks like a broken endpoint,
-         which is the single most common way this milestone eats an hour.
-      2. Record the appeal with `audit.log_appeal(...)`, which moves the item
-         to `under_review`.
-      3. Confirm to the writer. No automatic re-checking needed.
-
-    This is the smallest endpoint in the project and the one that matters most
-    to the person on the other end. It's the only thing standing between a
-    wrong accusation and nothing at all.
+    1. Checks content_id exists in audit log.
+    2. Logs appeal with audit.log_appeal, moving status to under_review.
+    3. Confirms to the writer.
     """
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "bad_request", "message": "Expected a JSON object."}), 400
 
-    # TODO: delete this and build the route.
+    content_id = payload.get("content_id")
+    if not content_id or not isinstance(content_id, str) or not content_id.strip():
+        return jsonify({"error": "bad_request", "message": "Field 'content_id' is required."}), 400
+
+    reasoning = payload.get("reasoning")
+    if not reasoning or not isinstance(reasoning, str) or not reasoning.strip():
+        return jsonify({"error": "bad_request", "message": "Field 'reasoning' is required."}), 400
+
+    existing_entries = audit.entries_for(content_id.strip())
+    if not existing_entries:
+        return jsonify({
+            "error": "not_found",
+            "message": f"No submission found for content_id '{content_id}'.",
+        }), 404
+
+    creator_id = existing_entries[0].get("creator_id", "unknown")
+    audit.log_appeal(
+        content_id=content_id.strip(),
+        creator_id=creator_id,
+        reasoning=reasoning.strip(),
+    )
+
     return jsonify({
-        "error": "not_implemented",
-        "message": "POST /appeal isn't built yet — see the TODO in app.py.",
-        "you_sent": payload,
-    }), 501
+        "ok": True,
+        "content_id": content_id.strip(),
+        "status": "under_review",
+        "message": "Appeal recorded successfully. The submission is now under review.",
+    }), 200
 
 
 # ── Already works ─────────────────────────────────────────────────────────────
