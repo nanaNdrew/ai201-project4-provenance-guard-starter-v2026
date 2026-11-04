@@ -247,15 +247,15 @@ $ curl "http://127.0.0.1:5000/log?limit=3"
 
 **Moment 1**
 
-- *What I asked for:*
-- *What came back:*
-- *What I changed:*
+- *What I asked for:* How to measure sentence length variation in `stylometry.py` in a way that remains comparable across short and long submissions.
+- *What came back:* A standard recommendation to calculate raw standard deviation across sentence word counts.
+- *What I changed:* Raw standard deviation scales with average sentence length (a passage with 30-word sentences naturally produces higher raw variance than 10-word sentences even when both are completely uniform). I changed the implementation to use the Coefficient of Variation ($\sigma / \mu$) so the metric is normalized, and added explicit bounds handling for inputs with fewer than two sentences to prevent runtime exceptions.
 
 **Moment 2**
 
-- *What I asked for:*
-- *What came back:*
-- *What I changed:*
+- *What I asked for:* Design strategies for `scoring.py::combine_signals` when two independent detection signals strongly contradict one another.
+- *What came back:* Suggestions included a basic arithmetic mean (50/50 average) or a max-confidence override (letting the signal farthest from 0.5 decide the verdict).
+- *What I changed:* A simple average hides true discordance, and a max-confidence override risks false accusations if an adversary exploits one signal's blind spot. I wrote a disagreement damping policy: whenever the absolute difference between the signals exceeds 0.30, the combined score is pulled toward the `unsure` midpoint (0.50). This guarantees that sharp disagreements land in the human-review band.
 
 <!-- ═══════════════════════ UNIT 8 — THE TEST ═══════════════════════ -->
 
