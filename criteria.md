@@ -42,63 +42,53 @@ Two things worth knowing before you pick numbers:
   a **miss**.
 
 ---
-## 1.
+## 1. False positive rate on human writing is at most 1 in 10
 
 <!-- Your criterion. It must name a number. -->
-
-
+Across a test set of 10 distinct samples of authentic human writing (including plain prose and conversational explanations), at most 1 of 10 receives a combined score above 0.65 (`high-confidence AI`) across all three evaluation trials.
 
 **Why this target:**
-
-
+Falsely accusing an innocent author of submitting AI-generated work destroys trust and imposes an unfair burden of proof on the writer, whereas missing an AI submission carries a far lower institutional cost. A strict ceiling of at most 1 false positive in 10 establishes that the service prioritizes protecting authentic writers.
 
 ---
 
-## 2.
+## 2. Mean score spread between clearly human and clearly AI text is at least 0.35
 
 <!-- Your criterion. -->
-
-
+The difference between the mean combined score of 5 clearly AI-generated texts and 5 clearly human-written texts is at least 0.35 (for example, human text averaging ≤ 0.30 and AI text averaging ≥ 0.65).
 
 **Why this target:**
-
-
+If the two classes of text score within a narrow, compressed band (such as 0.45 to 0.55), the detector lacks meaningful discriminatory power and will collapse into guessing. A spread of at least 0.35 ensures that the combined signals produce strong, distinct separation between authentic and synthetic text.
 
 ---
 
-## 3.
+## 3. Label coverage: all three label tiers are reachable and receive at least 20% of decisions on a diverse set
 
 <!-- Your criterion. -->
-
-
+When evaluated against a balanced test suite of 15 submissions (5 clearly human, 5 ambiguous/hybrid, and 5 clearly AI), every one of the three label tiers (`high-confidence human`, `unsure`, and `high-confidence AI`) is assigned to at least 20% (3 of 15) of the submissions.
 
 **Why this target:**
-
-
+If any of the three labels is unreachable due to excessive threshold margins or compressed signal outputs, the system degrades into a rigid binary classifier or refuses to acknowledge genuine uncertainty. Demonstrating that all three labels are actively populated validates the threshold boundaries in `config.py`.
 
 ---
 
-## 4.
+## 4. Appeal pathway: 100% of valid appeals successfully transition status and persist in the audit log
 
 <!-- Your criterion. -->
-
-
+100% (5 out of 5) of appeal requests submitted to `POST /appeal` with an existing `content_id` and non-empty `reasoning` return HTTP 200, update the submission's status to `under_review`, and write an immutable event entry to `logs/audit.jsonl` without errors.
 
 **Why this target:**
-
-
+The appeal mechanism is the only recourse available to a writer who receives an incorrect accusation. If an appeal fails to register, drops the record, or crashes silently, the user experience becomes completely adversarial and unaccountable.
 
 ---
 
-## 5.
+## 5. Bad input resilience: 100% of malformed payloads are rejected with 400 or 413, with 0 unhandled 500 crashes
 
 <!-- Your criterion. -->
-
-
+When sent 10 malformed requests (including missing `text` field, empty string `""`, `null`, non-string payloads, and oversized text exceeding 50,000 characters), the service returns an appropriate 400-level client error (`400 Bad Request` or `413 Payload Too Large`) in 100% of cases, resulting in exactly 0 unhandled `500 Internal Server Error` exceptions.
 
 **Why this target:**
-
-
+A reliable web service must never crash or leak internal tracebacks on unexpected input. Handlers must validate incoming JSON defensively before passing inputs to downstream tokenizers and models, ensuring predictable service availability.
 
 ---
 
