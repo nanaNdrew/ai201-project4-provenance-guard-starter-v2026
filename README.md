@@ -39,7 +39,33 @@
 <!-- The path a submission takes, from arriving to the label a reader sees.
      Six or seven steps — this is the trace you wrote in Milestone 1. -->
 
+1. **HTTP Ingestion & Payload Validation (`app.py::submit`)**:
+   The caller sends a `POST /submit` request with JSON containing `text` and `creator_id`. The handler validates the payload (checks that `text` is non-empty and well-formed) and generates a unique UUID `content_id`.
+   *Adds*: Sanitized request data and a persistent transaction tracking ID (`content_id`).
 
+2. **Signal One: Model Predictability Analysis (`detector.py::model_signal`)**:
+   The text is tokenized and evaluated by local GPT-2 to compute token cross-entropy loss, converted to perplexity ($\text{PPL} = e^{\text{loss}}$). Perplexity is squashed onto a $0.0 \dots 1.0$ logistic scale.
+   *Adds*: `model_score` (0.0 = surprising/human-like, 1.0 = highly predictable/AI-like).
+
+3. **Signal Two: Stylometric Shape Analysis (`stylometry.py::style_signal`)**:
+   Without reading semantics, the text is analyzed for mechanical properties: sentence length variation (`sentence_length_spread`), vocabulary diversity (`type_token_ratio`), and punctuation density (`punctuation_density`).
+   *Adds*: `style_score` (0.0 = bursty/irregular/human-like, 1.0 = uniform/even/AI-like).
+
+4. **Signal Synthesis (`scoring.py::combine_signals`)**:
+   Merges `model_score` and `style_score` according to a combining rule. If the two signals agree, confidence is high; if they split, the score pulls toward the uncertain middle.
+   *Adds*: `combined_score` ($0.0 \dots 1.0$) and a `confidence` metric.
+
+5. **Categorical & Explanatory Label Mapping (`scoring.py::score_to_label`)**:
+   Compares `combined_score` against thresholds (`HUMAN_THRESHOLD = 0.35`, `AI_THRESHOLD = 0.65`) to produce a discrete category (`guess`: `"human"`, `"unsure"`, or `"ai"`) and crafts an empathetic, non-accusatory explanation (`label`) written for a general reader.
+   *Adds*: `guess` category and human-readable `label` text.
+
+6. **Audit Trail Persistence (`audit.py::log_decision`)**:
+   Appends the complete transaction record (timestamp, `content_id`, `creator_id`, `guess`, `model_score`, `style_score`, `combined_score`, `label`, status `"decided"`) to `logs/audit.jsonl`.
+   *Adds*: An immutable, append-only audit log entry enabling verification, appeals, and diagnostics.
+
+7. **HTTP Response Dispatch (`app.py::submit`)**:
+   Serializes and returns an HTTP 200 JSON payload containing `content_id`, `guess`, `confidence`, `label`, `model_score`, and `style_score` to the client.
+   *Adds*: Complete structured response meeting the API contract.
 
 ---
 
@@ -54,18 +80,24 @@
 ### Signal one — the model signal
 
 **What it measures:**
+Perplexity (next-token prediction surprise) evaluated by a local causal language model (GPT-2). The raw perplexity is squashed into a 0.0–1.0 score where higher means more predictable (more AI-like).
 
 **Why that might differ between human and AI writing:**
+Large language models generate text by repeatedly sampling high-probability next tokens, resulting in smooth, predictable phrasing with low perplexity. Human thought and expression wander more: humans use idiosyncratic word choices, unexpected metaphors, domain slang, and abrupt structural shifts that surprise a general language model.
 
 **What it can't see:**
+Predictability is not the same as authorship. It cannot distinguish between AI-generated text and plain, simple human writing. A non-native English speaker, a student, or anyone intentionally writing clearly with concise sentences and common vocabulary will score with low perplexity and be falsely flagged as AI. Conversely, dense, ornate AI prose with rare vocabulary confuses the model into scoring it as "human."
 
 ### Signal two — the style signal
 
 **What it measures:**
+The mechanical, syntactic "shape" of the text without reading for meaning: sentence length variation (`sentence_length_spread`), lexical diversity (`type_token_ratio`), and punctuation frequency/variety (`punctuation_density`).
 
 **Why that might differ between human and AI writing:**
+Standard AI prose tends toward uniform, mid-length sentences and consistent vocabulary distributions. Human writing is naturally "bursty" and rhythmically uneven—placing a four-word sentence next to a forty-word clause-heavy sentence, using varied punctuation (semicolons, dashes, parentheses), and repeating or varying words idiosyncratically.
 
 **What it can't see:**
+It cannot read meaning or semantics. Because it only measures surface structure, it can be manipulated without altering meaning: inserting typos or uncommon synonyms artificially inflates vocabulary richness; adding artificial line breaks or bullet points distorts sentence length spread; and sprinkling em-dashes and semicolons makes completely synthetic text look human to stylometric counters.
 
 ### The combining rule
 
