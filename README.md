@@ -156,11 +156,18 @@ It cannot read meaning or semantics. Because it only measures surface structure,
 ```bash
 $ curl -X POST http://127.0.0.1:5000/submit \
   -H "Content-Type: application/json" \
-  -d '{"text": "...", "creator_id": "..."}'
+  -d '{"text": "Furthermore, it is essential to emphasize that the integration of artificial intelligence into modern educational frameworks presents a myriad of transformative opportunities.", "creator_id": "student_42"}'
 ```
 
 ```json
-
+{
+  "confidence": 0.15,
+  "content_id": "b27cd540-72ab-45b4-a3fa-98f88d52d5bf",
+  "guess": "unsure",
+  "label": "Initial assessment: unsure (confidence: 0.15)",
+  "model_score": 0.5732,
+  "style_score": 0.0
+}
 ```
 
 **An appeal**
@@ -182,7 +189,22 @@ $ curl "http://127.0.0.1:5000/log?limit=3"
 ```
 
 ```json
-
+{
+  "count": 1,
+  "entries": [
+    {
+      "combined_score": 0.5732,
+      "content_id": "b27cd540-72ab-45b4-a3fa-98f88d52d5bf",
+      "creator_id": "student_42",
+      "guess": "unsure",
+      "label": "Initial assessment: unsure (confidence: 0.15)",
+      "model_score": 0.5732,
+      "status": "decided",
+      "style_score": 0.0,
+      "timestamp": "2026-11-04T17:56:42+00:00"
+    }
+  ]
+}
 ```
 
 ---
