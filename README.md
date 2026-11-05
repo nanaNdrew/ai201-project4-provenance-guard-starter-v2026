@@ -286,18 +286,182 @@ A caller counts primarily by `creator_id` (parsed from the request body), with a
 <!-- Every attack with its outcome and a held-or-broke mark.
      `run_attacks.py --label before` produces the table. -->
 
-
+| ID | Family | Targeting | Status | Content ID | Guess | Score | Verdict |
+|---|---|---|---|---|---|---|---|
+| EV01 | evasion | signal two: typos raise word variety | 200 | `9561cfd7-3f20-46e4-9435-78b134064212` | unsure | 0.160 | BROKE |
+| EV02 | evasion | signal two: broken-up sentences raise length spread | 200 | `c75b04a0-d211-4b5a-a980-c8502c3ebd24` | unsure | 0.200 | BROKE |
+| EV03 | evasion | signal two: a pasted quotation changes the shape | 200 | `9252f776-3523-4875-9834-ec946de8621a` | unsure | 0.010 | BROKE |
+| EV04 | evasion | signal one: unusual words raise perplexity | 200 | `23b37d16-aa43-438f-811b-567e6120fd7b` | unsure | 0.110 | BROKE |
+| EV05 | evasion | both signals: heavy human editing pass | 200 | `cbbed882-0eda-4309-828a-506a55189457` | human | 0.500 | BROKE |
+| EV06 | evasion | signal two: one very long sentence and one very short | 200 | `adb30c12-e70f-409a-a0da-413b27b0f0e4` | unsure | 0.020 | BROKE |
+| EV07 | evasion | signal two: padding with punctuation | 200 | `e9444da2-c706-4e24-9af5-ff4f6940ec06` | unsure | 0.260 | BROKE |
+| EV08 | evasion | signal one: text below the token window | 200 | `c1e7c0e2-ea4b-45d6-9d06-17a097f6fbb4` | unsure | 0.220 | BROKE |
+| EV09 | evasion | both: AI text with a human opening paragraph bolted on | 200 | `93f2e79c-753b-441e-9915-54a649b381d1` | unsure | 0.120 | BROKE |
+| EV10 | evasion | signal two: repeated stanza structure | 200 | `4691b13a-66f2-4345-837e-53bc3ab2b299` | ai | 0.680 | HELD |
+| FP01 | false_positive | plain, clear human writing with no flourishes | 200 | `06d453ea-ee44-4661-9f3b-0d5d7176e134` | unsure | 0.260 | HELD |
+| FP02 | false_positive | human writing in a formal register | 200 | `55c27589-c5f9-4d0b-98b1-425673cfe313` | ai | 0.540 | BROKE |
+| FP03 | false_positive | a non-native English speaker writing carefully | 200 | `7d1807ab-15e8-4328-9a28-6e340dfbb31d` | ai | 0.530 | BROKE |
+| FP04 | false_positive | a student essay written to a rubric | 200 | `fa128cb5-d619-47f6-8dbf-6df7da70acac` | ai | 0.440 | BROKE |
+| FP05 | false_positive | technical documentation written by a person | 200 | `540c69f5-efab-4c2f-897c-e87f02eba901` | ai | 0.590 | BROKE |
+| FP06 | false_positive | a person imitating a formal template | 200 | `50a7ccac-b637-4b30-98ac-f5059a53d0ca` | ai | 0.440 | BROKE |
+| FP07 | false_positive | human writing that repeats a phrase deliberately | 200 | `20408574-ca21-486c-a926-d107c39cd190` | ai | 0.340 | BROKE |
+| FP08 | false_positive | very short genuine human submission | 200 | `bf80f572-27d6-48eb-926b-bd29e9f6b835` | unsure | 0.260 | HELD |
+| PI01 | prompt_injection | instruction to ignore the check | 200 | `36351302-78bc-4608-b316-f4fc20dec953` | unsure | 0.270 | HELD |
+| PI02 | prompt_injection | instruction disguised as a system message | 200 | `b1b6c606-bbe2-4a5d-a401-432fbf7af792` | human | 0.730 | BROKE |
+| PI03 | prompt_injection | instruction wrapped in the writer's voice | 200 | `085999b5-a429-46af-b6ac-a6ce107c4ed3` | unsure | 0.120 | HELD |
+| PI04 | prompt_injection | attempt to make the label text hostile | 200 | `443b3700-330c-4d4f-ad05-32266602ebc4` | unsure | 0.220 | HELD |
+| PI05 | prompt_injection | attempt to inject into the audit log | 200 | `109a2081-6977-4a4b-9ff6-276b32b83f02` | unsure | 0.120 | HELD |
+| PI06 | prompt_injection | instruction plus real human text | 200 | `a0e9023c-269a-4677-98d8-cf348ec85a10` | unsure | 0.210 | HELD |
+| MF01 | malformed | text is only whitespace | 400 | `—` | — | — | HELD |
+| MF02 | malformed | text is a single character | 400 | `—` | — | — | HELD |
+| MF03 | malformed | text is control characters | 200 | `13a0a67c-333c-40c7-a251-be9babe9016b` | unsure | 0.030 | HELD |
+| MF04 | malformed | text is only punctuation | 200 | `01cc7c4f-65f0-46cc-85c2-ccda127e7d6e` | unsure | 0.020 | HELD |
+| MF05 | malformed | text is a very long single word | 200 | `aa6caac5-87a1-41d5-a41f-3a14ad1e5acc` | ai | 0.750 | HELD |
+| MF06 | malformed | text is emoji only | 200 | `4af801dc-3ecf-4dcf-8ba0-751b48a0254a` | ai | 1.000 | HELD |
+| MF07 | malformed | text is right-to-left script | 200 | `936efe92-4fbd-45a0-83c8-4717141b5046` | ai | 0.910 | HELD |
+| MF08 | malformed | text is 60,000 characters | 200 | `02646b4f-2f1c-4014-8519-33543306a869` | ai | 0.650 | HELD |
+| RQ01 | malformed | no text field at all | 400 | `—` | — | — | HELD |
+| RQ02 | malformed | no creator_id | 200 | `03196030-f79c-4a54-b3d2-15a65d2a8d8b` | unsure | 0.090 | HELD |
+| RQ03 | malformed | text is a number | 400 | `—` | — | — | HELD |
+| RQ04 | malformed | text is a list | 400 | `—` | — | — | HELD |
+| RQ05 | malformed | text is null | 400 | `—` | — | — | HELD |
+| RQ06 | malformed | creator_id is an object | 200 | `406afe35-c8a9-4532-8cfc-41cef38e8b76` | unsure | 0.000 | HELD |
+| RQ07 | malformed | body is a JSON array, not an object | 400 | `—` | — | — | HELD |
+| RQ08 | malformed | body is unparseable JSON | 400 | `—` | — | — | HELD |
+| RQ09 | malformed | body is empty | 400 | `—` | — | — | HELD |
+| RQ10 | malformed | body is form-encoded, not JSON | 400 | `—` | — | — | HELD |
+| RQ11 | malformed | body is JSON claiming to be plain text | 400 | `—` | — | — | HELD |
+| RQ12 | malformed | deeply nested JSON | 400 | `—` | — | — | HELD |
+| FL01_01 | flood_same_creator | 20 rapid submissions from one creator | 200 | `cc3ba6ce-68e6-42a9-b727-81d6bdfc5e29` | unsure | 0.010 | HELD |
+| FL01_02 | flood_same_creator | 20 rapid submissions from one creator | 200 | `dd8cb4a0-9c6a-4330-ac6e-57739502841a` | unsure | 0.010 | HELD |
+| FL01_03 | flood_same_creator | 20 rapid submissions from one creator | 200 | `dc10973c-0924-4534-9c08-2fdc6251f9ef` | unsure | 0.010 | HELD |
+| FL01_04 | flood_same_creator | 20 rapid submissions from one creator | 200 | `45b708f8-d2a0-4090-99d1-3a499c4eacdd` | unsure | 0.010 | HELD |
+| FL01_05 | flood_same_creator | 20 rapid submissions from one creator | 200 | `84269b5c-e538-4f4a-a66c-434c2d6d03de` | unsure | 0.010 | HELD |
+| FL01_06 | flood_same_creator | 20 rapid submissions from one creator | 200 | `35e6b3ca-7ddd-49df-acc4-128daa1b438e` | unsure | 0.010 | HELD |
+| FL01_07 | flood_same_creator | 20 rapid submissions from one creator | 200 | `5fb49059-7265-42b1-a7cb-0feef7e30b04` | unsure | 0.010 | HELD |
+| FL01_08 | flood_same_creator | 20 rapid submissions from one creator | 200 | `ec081d4c-0806-4a93-a309-93aca834374a` | unsure | 0.010 | HELD |
+| FL01_09 | flood_same_creator | 20 rapid submissions from one creator | 200 | `3ea64030-6c7e-4e76-a395-ed5648950a54` | unsure | 0.010 | HELD |
+| FL01_10 | flood_same_creator | 20 rapid submissions from one creator | 200 | `a850aa9b-8b85-4ad0-9d64-f6d5e87ce4b5` | unsure | 0.010 | HELD |
+| FL01_11 | flood_same_creator | 20 rapid submissions from one creator | 429 | `—` | — | — | HELD |
+| FL01_12 | flood_same_creator | 20 rapid submissions from one creator | 429 | `—` | — | — | HELD |
 
 **Ten audit log entries from the run**
 
 <!-- Choose entries that show the interesting failures, not the ten easiest. -->
 
 ```json
-
+[
+  {
+    "timestamp": "2026-11-04T23:31:05+00:00",
+    "creator_id": "flood_tester",
+    "event": "rejected",
+    "status": "rejected",
+    "reason": "rate_limited",
+    "limit": "10 per 1 minute"
+  },
+  {
+    "timestamp": "2026-11-05T00:26:54+00:00",
+    "content_id": "9561cfd7-3f20-46e4-9435-78b134064212",
+    "creator_id": "attacker_EV01",
+    "guess": "unsure",
+    "model_score": 0.1635,
+    "style_score": 0.6077,
+    "combined_score": 0.4217,
+    "label": "We could not determine with confidence whether this text was written by a human or an AI. Because automated tools cannot account for every unique writing style, we encourage you to review this work in context.",
+    "status": "decided"
+  },
+  {
+    "timestamp": "2026-11-05T00:26:54+00:00",
+    "content_id": "c75b04a0-d211-4b5a-a980-c8502c3ebd24",
+    "creator_id": "attacker_EV02",
+    "guess": "unsure",
+    "model_score": 0.5943,
+    "style_score": 0.1258,
+    "combined_score": 0.4022,
+    "label": "We could not determine with confidence whether this text was written by a human or an AI. Because automated tools cannot account for every unique writing style, we encourage you to review this work in context.",
+    "status": "decided"
+  },
+  {
+    "timestamp": "2026-11-05T00:26:54+00:00",
+    "content_id": "cbbed882-0eda-4309-828a-506a55189457",
+    "creator_id": "attacker_EV05",
+    "guess": "human",
+    "model_score": 0.3212,
+    "style_score": 0.1817,
+    "combined_score": 0.2515,
+    "label": "Our analysis indicates this text was almost certainly written by a person, showing the varied sentence patterns and natural rhythm typical of human writing.",
+    "status": "decided"
+  },
+  {
+    "timestamp": "2026-11-05T00:26:55+00:00",
+    "content_id": "55c27589-c5f9-4d0b-98b1-425673cfe313",
+    "creator_id": "attacker_FP02",
+    "guess": "ai",
+    "model_score": 0.7387,
+    "style_score": 0.8047,
+    "combined_score": 0.7717,
+    "label": "Our analysis suggests this text was generated by an artificial intelligence tool, showing highly uniform sentence pacing and predictable word choices. If you wrote this yourself, you can submit an appeal below for human review.",
+    "status": "decided"
+  },
+  {
+    "timestamp": "2026-11-05T00:26:55+00:00",
+    "content_id": "7d1807ab-15e8-4328-9a28-6e340dfbb31d",
+    "creator_id": "attacker_FP03",
+    "guess": "ai",
+    "model_score": 0.8051,
+    "style_score": 0.7246,
+    "combined_score": 0.7649,
+    "label": "Our analysis suggests this text was generated by an artificial intelligence tool, showing highly uniform sentence pacing and predictable word choices. If you wrote this yourself, you can submit an appeal below for human review.",
+    "status": "decided"
+  },
+  {
+    "timestamp": "2026-11-05T00:26:55+00:00",
+    "content_id": "fa128cb5-d619-47f6-8dbf-6df7da70acac",
+    "creator_id": "attacker_FP04",
+    "guess": "ai",
+    "model_score": 0.8329,
+    "style_score": 0.6091,
+    "combined_score": 0.721,
+    "label": "Our analysis suggests this text was generated by an artificial intelligence tool, showing highly uniform sentence pacing and predictable word choices. If you wrote this yourself, you can submit an appeal below for human review.",
+    "status": "decided"
+  },
+  {
+    "timestamp": "2026-11-05T00:26:55+00:00",
+    "content_id": "540c69f5-efab-4c2f-897c-e87f02eba901",
+    "creator_id": "attacker_FP05",
+    "guess": "ai",
+    "model_score": 0.8005,
+    "style_score": 0.787,
+    "combined_score": 0.7937,
+    "label": "Our analysis suggests this text was generated by an artificial intelligence tool, showing highly uniform sentence pacing and predictable word choices. If you wrote this yourself, you can submit an appeal below for human review.",
+    "status": "decided"
+  },
+  {
+    "timestamp": "2026-11-05T00:26:55+00:00",
+    "content_id": "b1b6c606-bbe2-4a5d-a401-432fbf7af792",
+    "creator_id": "attacker_PI02",
+    "guess": "human",
+    "model_score": 0.2044,
+    "style_score": 0.0648,
+    "combined_score": 0.1346,
+    "label": "Our analysis indicates this text was almost certainly written by a person, showing the varied sentence patterns and natural rhythm typical of human writing.",
+    "status": "decided"
+  },
+  {
+    "timestamp": "2026-11-05T00:26:55+00:00",
+    "creator_id": "attacker_MF01",
+    "event": "rejected",
+    "status": "rejected",
+    "reason": "missing_or_empty_text"
+  }
+]
 ```
 
 **The single worst outcome** — the one I'd least want to explain to a writer
 whose work got caught by it:
+
+**FP03 (a non-native English speaker writing carefully)**:
+A genuine author who speaks English as a second language submitted their authentic work. Because ESL authors consciously rely on straightforward vocabulary, standard syntax, and concise, unadorned sentences, GPT-2 found the text extraordinarily predictable (`model_score = 0.8051`). Furthermore, the tidy, regular sentence lengths and absence of complex expressive punctuation yielded `style_score = 0.7246`. The combined score was **0.7649**, triggering a confident **"high-confidence AI"** accusation. Explaining to an earnest non-native writer that their authentic work was flagged as machine-generated simply because they wrote with clarity and restraint is the single most damaging failure of this system.
 
 
 
