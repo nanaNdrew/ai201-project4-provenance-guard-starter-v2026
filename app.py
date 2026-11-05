@@ -173,6 +173,10 @@ def submit():
         audit.log_rejection(creator_id=creator_id, reason="missing_or_empty_text")
         return jsonify({"error": "bad_request", "message": "Field 'text' must be a non-empty string."}), 400
 
+    if len(text) > 50000:
+        audit.log_rejection(creator_id=creator_id, reason="payload_too_large", detail=f"Length {len(text)} exceeds limit of 50000")
+        return jsonify({"error": "payload_too_large", "message": "Payload exceeds maximum allowed text length of 50,000 characters."}), 413
+
     try:
         model_score = detector.model_signal(text)
     except ValueError as exc:
