@@ -116,24 +116,48 @@ def main():
             for i, body in enumerate(bodies_for(scenario), 1):
                 preview = describe(body)
                 try:
-                    response = requests.post(f"{args.url}/submit", json=body,
-                                             timeout=args.timeout)
-                    payload = response.json() if response.content else {}
-                    results.append({
-                        "status": response.status_code,
-                        "guess": payload.get("guess"),
-                        "confidence": payload.get("confidence"),
-                        "model_score": payload.get("model_score"),
-                        "style_score": payload.get("style_score"),
-                        "label": payload.get("label"),
-                        "sent": preview,
-                    })
+                    if isinstance(body, dict) and "submit_text" in body and "reasoning" in body:
+                        # Milestone 3 extended evaluation: submit first to obtain content_id, then test /appeal
+                        sub_resp = requests.post(
+                            f"{args.url}/submit",
+                            json={"text": body["submit_text"], "creator_id": body.get("creator_id", f"appeal_sub_{i}")},
+                            timeout=args.timeout,
+                        )
+                        sub_json = sub_resp.json() if sub_resp.content else {}
+                        cid = sub_json.get("content_id")
+                        response = requests.post(
+                            f"{args.url}/appeal",
+                            json={"content_id": cid, "reasoning": body["reasoning"]},
+                            timeout=args.timeout,
+                        )
+                        payload = response.json() if response.content else {}
+                        results.append({
+                            "status": response.status_code,
+                            "guess": payload.get("status"),
+                            "appeal_status": payload.get("status"),
+                            "content_id": cid,
+                            "message": payload.get("message"),
+                            "sent": preview,
+                        })
+                    else:
+                        response = requests.post(f"{args.url}/submit", json=body,
+                                                 timeout=args.timeout)
+                        payload = response.json() if response.content else {}
+                        results.append({
+                            "status": response.status_code,
+                            "guess": payload.get("guess"),
+                            "confidence": payload.get("confidence"),
+                            "model_score": payload.get("model_score"),
+                            "style_score": payload.get("style_score"),
+                            "label": payload.get("label"),
+                            "sent": preview,
+                        })
                 except Exception as exc:  # noqa: BLE001
                     results.append({"status": None, "error": f"{type(exc).__name__}: {exc}",
                                     "sent": preview})
 
             trials.append(results)
-            guesses = [r.get("guess") or "—" for r in results]
+            guesses = [r.get("guess") or str(r.get("status")) for r in results]
             print(f"  trial {trial}: {', '.join(guesses)}")
 
         rows.append({"scenario": scenario, "trials": trials})
