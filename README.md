@@ -1254,6 +1254,50 @@ Rate-limit burst verification under `gunicorn` (12 rapid `/submit` requests from
 
 ---
 
+### Verdict Review, Diagnosis, and One Targeted Improvement
+
+#### Honest Review of Targets (`MET` on all five)
+
+All five criteria (`6–10`) were **MET** across Runs 1, 2, and 3. Looking honestly at the numbers, two targets were set too loosely:
+- **Criterion 7 (Warm `/submit` latency SLA)** allowed `< 150 ms` warm mean and `< 2,500 ms` warm max, whereas actual 10-run warm means landed at `46.52–48.61 ms` (`0.0465–0.0486 s`). That `3×` slack hid a `270.10 ms` tail spike during Run 2's rate-limit burst. Tightened target I would set: **warm mean `< 60 ms` (`0.060 s`) and p95 `< 80 ms` (max `< 150 ms`) across 10 warm runs**.
+- **Criterion 6 (`/health` latency `< 2,000 ms`)** also hid an $O(N)$ scaling flaw visible inside the logs:
+  - **Stage:** `app.py::health` (`GET /health`) calling `len(audit.read_entries())` and `len(audit.read_request_entries())`.
+  - **Mechanism:** `read_entries()` and `read_request_entries()` opened both JSONL files and ran `json.loads()` on every historical line (`1,032` combined lines at Run 1 → `1,810` at Run 3) on every health check just to return two integer counts. As a result, `GET /health` server `X-Response-Time-Ms` degraded to `7.05–9.80 ms` (pre-load) and `3.58–6.94 ms` (post-load) — `18–49×` slower than `POST /ping` (`0.16–0.20 ms`) — and would keep slowing linearly as logs grow.
+
+#### One Improvement (`perf(unit9)`, commit `84ba168`)
+
+Added `audit.py::_count_jsonl`, `audit.count_entries()`, and `audit.count_request_entries()` to count non-empty lines without calling `json.loads()` on every historical record, and updated `app.py::health` to use them.
+
+#### Unit 9 Run Log — After (`after_r1`, `after_r2`, `after_r3`)
+
+- **After Run 1 (`PID 95052`)**: [results/prod_run_2026-11-27_0241_after_r1.md](results/prod_run_2026-11-27_0241_after_r1.md) · [results/run_2026-11-27_0241_after_eval_r1.md](results/run_2026-11-27_0241_after_eval_r1.md)
+- **After Run 2 (`PID 95103`)**: [results/prod_run_2026-11-27_0242_after_r2.md](results/prod_run_2026-11-27_0242_after_r2.md) · [results/run_2026-11-27_0242_after_eval_r2.md](results/run_2026-11-27_0242_after_eval_r2.md)
+- **After Run 3 (`PID 95165`)**: [results/prod_run_2026-11-27_0244_after_r3.md](results/prod_run_2026-11-27_0244_after_r3.md) · [results/run_2026-11-27_0244_after_eval_r3.md](results/run_2026-11-27_0244_after_eval_r3.md)
+
+| Criterion | Target | Run 1 (After) | Run 2 (After) | Run 3 (After) | Verdict |
+|---|---|---|---|---|---|
+| **6.** Gunicorn startup & `/health` RSS | `< 2000 ms`, pre `< 100 MiB`, post `600–1200 MiB` | `17.51 ms`, `35.30 -> 864.36 MiB` | `23.94 ms`, `35.42 -> 870.09 MiB` | `28.27 ms`, `35.64 -> 871.28 MiB` | **MET** |
+| **7.** Cold vs. warm `/submit` & 10-run cost | Cold `< 30000 ms`, 10/10 warm `< 2500 ms`, mean `< 150 ms` | Cold `4248.65 ms`, `10/10` warm (`45.58 ms` / `0.0456 s` mean) | Cold `4583.79 ms`, `10/10` warm (`44.60 ms` / `0.0446 s` mean) | Cold `4632.31 ms`, `10/10` warm (`45.31 ms` / `0.0453 s` mean) | **MET** |
+| **8.** Request logging & `/metrics` | `100%` headers + schema, exact `requests_total` | `100%`, `29/29` | `100%`, `29/29` | `100%`, `29/29` | **MET** |
+| **9.** Failure-path resilience & logging | `4 of 4` (`400`, `413`, `>= 2x 429`, `503`) JSON + logged | `4/4` (`429 x2`, all logged) | `4/4` (`429 x2`, all logged) | `4/4` (`429 x2`, all logged) | **MET** |
+| **10.** Unit 7/8 eval regression guard | `0` `500`s, `<=1/10` FP, `15/15` appeals, `30/30` bad-input | `0` `500`s, `0/10` FP, `15/15`, `30/30` | `0` `500`s, `0/10` FP, `15/15`, `30/30` | `0` `500`s, `0/10` FP, `15/15`, `30/30` | **MET** |
+
+#### Before vs. After Side-by-Side Comparison
+
+| Metric (across 3 runs each) | Before (`json.loads` on `/health`) | After (`_count_jsonl` on `/health`) | Change |
+|---|---|---|---|
+| Total log lines scanned by `/health` (post) | `1,032 – 1,810` lines | `2,200 – 2,978` lines (~`1.7×` larger logs) | Larger dataset |
+| `GET /health` (post) server `X-Response-Time-Ms` | `3.58 ms`, `6.94 ms`, `6.06 ms` (mean `5.53 ms`) | `0.79 ms`, `0.91 ms`, `1.49 ms` (mean `1.06 ms`) | **5.2× faster** |
+| `GET /health` (pre) server `X-Response-Time-Ms` | `7.05 ms`, `9.08 ms`, `9.80 ms` (mean `8.64 ms`) | `5.52 ms`, `6.77 ms`, `9.83 ms` (mean `7.37 ms`) | **15% faster** (cold OS file open) |
+| 10-run warm `/submit` mean compute cost | `48.61 ms`, `46.52 ms`, `46.62 ms` (`0.0472 s` avg) | `45.58 ms`, `44.60 ms`, `45.31 ms` (`0.0452 s` avg) | **~4% faster**, 0 regressions |
+| Criteria 6–10 verdicts (3 runs) | `5/5 MET` × 3 | `5/5 MET` × 3 | Preserved |
+
+**Did it help, and what is the trade?**
+- **Yes — for warm `/health` probes:** Post-load `GET /health` dropped from a `5.53 ms` mean (`6.94 ms` worst) down to `1.06 ms` (`0.79 ms` best) even though `audit.jsonl` + `requests.jsonl` had grown by ~1,170 more lines across the After runs.
+- **What stayed limited & the trade:** Pre-load `GET /health` still reads the raw bytes from disk on a cold page cache (`5.52–9.83 ms`), so true $O(1)$ scaling would require log rotation or an append counter. Counting non-empty lines also trades strict per-line `json.loads()` validation on `/health` for speed — a malformed JSON line would be counted in `log_entries`, though `audit.read_entries()` still skips malformed lines when queried.
+
+---
+
 ### Committed Run Records (Session 2 — `PID 93334`)
 
 #### 1. Gunicorn startup & access log excerpt
