@@ -1129,4 +1129,163 @@ If this ran in production, I would keep the unsure band wide and never issue an 
 
 ---
 
+<!-- ═══════════════════════ UNIT 9 — DEPLOY AND INSTRUMENT (SHAPE A) ═══════════════════════ -->
+
+## Unit 9 — Deploy and Instrument (Shape A · Path B)
+
+### Why Path B (Local with Logs) Instead of a 512 MB Free Host
+
+Free hosting tiers cap process memory at **512 MiB** and wipe local disk on idle spin-down. Provenance Guard loads `torch` (`2.15.0`) and `gpt2` (`525 MB` on disk at `~/.cache/huggingface/hub/models--gpt2`) locally in-process. Measured directly via `GET /health` (`resource.getrusage` `ru_maxrss`) under `gunicorn`:
+
+| Stage | Measured Peak RSS | Notes |
+|---|---|---|
+| Before first `/submit` (`detector_loaded: false`) | `35.48 – 35.64 MiB` | `gunicorn` + Flask + `flask-limiter` |
+| After loading `gpt2` (`detector_loaded: true`) | `766.39 – 793.06 MiB` | Exceeds 512 MiB free tier by ~254–281 MiB |
+
+Because a single worker already consumes ~766–793 MiB, this service takes **Path B — reproducible local production deployment under `gunicorn` with committed structured logs**.
+
+---
+
+### Reproducible Environment & Run Path
+
+- **Python**: `3.13.16` (`requirements.txt` supports `3.11`, `3.12`, `3.13`)
+- **Pinned dependencies** ([requirements.txt](requirements.txt)): `flask>=3.0,<4.0`, `flask-limiter>=3.5,<4.0`, `requests>=2.31,<3.0`, `transformers>=4.44,<5.0`, `torch>=2.2,<3.0`, `gunicorn>=21.2,<24.0`, `certifi>=2026.10.19`
+- **Model files**: `gpt2` cached locally (`525 MB` at `~/.cache/huggingface/hub/models--gpt2`)
+- **Production WSGI config** ([gunicorn.conf.py](gunicorn.conf.py)): `bind = "0.0.0.0:8000"` (honors `HOST` / `PORT`, avoids macOS AirPlay on `5000`), `workers = 1`, `threads = 4` (`gthread`), `timeout = 120` (prevents worker timeouts during ~4.8 s cold model load while keeping one `gpt2` instance in RAM and keeping `memory://` rate-limit counters consistent).
+
+Single command to start the production server (documented in [RUNNING.md](RUNNING.md)):
+
+```bash
+gunicorn -c gunicorn.conf.py app:app
+```
+
+---
+
+### Operational Instrumentation Added
+
+1. **Per-request timing & HTTP header (`app.py`)**: `@app.before_request` and `@app.after_request` measure total request duration and attach `X-Response-Time-Ms` to every response (including `400`, `413`, and `429` rejections).
+2. **Stage-level breakdown (`app.py::submit`, `logs/audit.jsonl`)**: `/submit` separates `model_ms` (`detector.model_signal`), `style_ms` (`stylometry.style_signal`), `latency_ms`, `cold_start`, and `input_chars`, recording them in the response JSON and `logs/audit.jsonl`.
+3. **Full-request structured telemetry (`logs/requests.jsonl`, `audit.py::log_request`)**: Every HTTP request logs `timestamp`, `method`, `path`, `status`, `latency_ms`, `worker_pid`, `remote_addr`, `content_length`, and `server` (`gunicorn`) using `threading.Lock` + `fcntl.flock` for thread- and process-safe appends.
+4. **Live operational endpoints**:
+   - `GET /health`: returns `server`, `pid`, `uptime_seconds`, `rss_mb`, `detector_loaded`, `model_load_ms`, `rate_limiting`, `requests_total`, `log_entries`, and `request_log_entries`.
+   - `GET /metrics`: returns live session `status_counts`, `route_counts`, cold vs. warm `/submit` latency percentiles (`min_ms`, `mean_ms`, `p50_ms`, `p95_ms`, `max_ms`), `mean_model_ms`, `mean_style_ms`, and `audit_summary`.
+
+---
+
+### Operational Criteria & Results Across Two Gunicorn Sessions
+
+Both runs were executed against live `gunicorn` servers using [run_instrument.py](run_instrument.py) (reports committed in [results/prod_run_2026-11-27_0221_session1.md](results/prod_run_2026-11-27_0221_session1.md) and [results/prod_run_2026-11-27_0222_session2.md](results/prod_run_2026-11-27_0222_session2.md)):
+
+| Criterion ([criteria.md](criteria.md)) | Target | Session 1 (`PID 93252`) | Session 2 (`PID 93334`) | Verdict |
+|---|---|---|---|---|
+| **U9-1.** Gunicorn startup & `/health` | `server=gunicorn`, `< 2000 ms`, `rate_limiting=true` | `23.21 ms`, pre-RSS `35.48 MiB`, post-RSS `793.06 MiB` | `18.56 ms`, pre-RSS `35.64 MiB`, post-RSS `766.39 MiB` | **PASS** |
+| **U9-2.** Cold vs. warm `/submit` SLA | Cold `< 30000 ms`, warm max `< 2500 ms`, warm mean `< 1000 ms` | Cold `4796.31 ms`; warm (`n=18`) mean `45.88 ms`, p95 `54.76 ms`, max `66.76 ms` | Cold `4771.14 ms`; warm (`n=18`) mean `48.33 ms`, p95 `64.59 ms`, max `85.31 ms` | **PASS** |
+| **U9-3.** Request logging & `/metrics` | `100%` `X-Response-Time-Ms`, `requests.jsonl` & `/metrics` match | `100%` headers, `27` session requests, `26` logged pre-`/metrics` | `100%` headers, `27` session requests, `54` cumulative `requests.jsonl` pre-`/metrics` | **PASS** |
+
+Rate-limit burst verification under `gunicorn` (12 rapid `/submit` requests from one `creator_id`):
+
+```text
+200 200 200 200 200 200 200 200 200 200 429 429
+```
+
+---
+
+### Committed Run Records (Session 2 — `PID 93334`)
+
+#### 1. Gunicorn startup & access log excerpt
+
+```text
+[2026-11-27 02:21:39 -0600] [93331] [INFO] Starting gunicorn 23.0.0
+[2026-11-27 02:21:39 -0600] [93331] [INFO] Listening at: http://0.0.0.0:8000 (93331)
+[2026-11-27 02:21:39 -0600] [93331] [INFO] Using worker: gthread
+[2026-11-27 02:21:39 -0600] [93334] [INFO] Booting worker with pid: 93334
+127.0.0.1 - - [27/Nov/2026:02:21:59 -0600] "GET /health HTTP/1.1" 200 234 "-" "python-requests/2.34.2"
+127.0.0.1 - - [27/Nov/2026:02:21:59 -0600] "POST /ping HTTP/1.1" 200 66 "-" "python-requests/2.34.2"
+127.0.0.1 - - [27/Nov/2026:02:22:04 -0600] "POST /submit HTTP/1.1" 200 449 "-" "python-requests/2.34.2"
+127.0.0.1 - - [27/Nov/2026:02:22:04 -0600] "POST /appeal HTTP/1.1" 200 166 "-" "python-requests/2.34.2"
+127.0.0.1 - - [27/Nov/2026:02:22:04 -0600] "POST /submit HTTP/1.1" 400 77 "-" "python-requests/2.34.2"
+127.0.0.1 - - [27/Nov/2026:02:22:04 -0600] "POST /submit HTTP/1.1" 413 108 "-" "python-requests/2.34.2"
+127.0.0.1 - - [27/Nov/2026:02:22:05 -0600] "POST /submit HTTP/1.1" 429 104 "-" "python-requests/2.34.2"
+127.0.0.1 - - [27/Nov/2026:02:22:05 -0600] "GET /health HTTP/1.1" 200 238 "-" "python-requests/2.34.2"
+127.0.0.1 - - [27/Nov/2026:02:22:05 -0600] "GET /metrics HTTP/1.1" 200 796 "-" "python-requests/2.34.2"
+```
+
+#### 2. `GET /metrics` response (Session 2)
+
+```json
+{
+  "audit_summary": {
+    "appeals_total": 33,
+    "decisions_by_guess": {
+      "ai": 37,
+      "human": 113,
+      "unsure": 243
+    },
+    "decisions_total": 393,
+    "rejections_by_reason": {
+      "malformed_json": 10,
+      "missing_or_empty_text": 62,
+      "payload_too_large": 7,
+      "rate_limited": 20,
+      "text_too_short": 8
+    },
+    "rejections_total": 107,
+    "total_entries": 533
+  },
+  "detector_loaded": true,
+  "detector_model": "gpt2",
+  "model_load_ms": 4768.64,
+  "pid": 93334,
+  "rate_limiting": true,
+  "rss_mb": 766.39,
+  "server": "gunicorn",
+  "session": {
+    "requests_total": 27,
+    "route_counts": {
+      "/appeal": 1,
+      "/health": 2,
+      "/ping": 1,
+      "/submit": 23
+    },
+    "status_counts": {
+      "200": 23,
+      "400": 1,
+      "413": 1,
+      "429": 2
+    },
+    "submit_latency_ms": {
+      "cold_count": 1,
+      "cold_ms": 4771.14,
+      "mean_model_ms": 295.98,
+      "mean_style_ms": 0.09,
+      "warm": {
+        "count": 18,
+        "max_ms": 85.31,
+        "mean_ms": 48.33,
+        "min_ms": 41.31,
+        "p50_ms": 43.72,
+        "p95_ms": 64.59
+      }
+    }
+  },
+  "uptime_seconds": 25.25
+}
+```
+
+#### 3. Structured request log (`logs/requests.jsonl`) & audit log (`logs/audit.jsonl`) excerpts
+
+```json
+{"timestamp": "2026-11-27T08:22:05+00:00", "method": "POST", "path": "/submit", "status": 200, "latency_ms": 43.72, "worker_pid": 93334, "remote_addr": "127.0.0.1", "content_length": 203, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 42.99, "style_ms": 0.03, "input_chars": 154, "guess": "unsure"}
+{"timestamp": "2026-11-27T08:22:05+00:00", "method": "POST", "path": "/submit", "status": 429, "latency_ms": 0.53, "worker_pid": 93334, "remote_addr": "127.0.0.1", "content_length": 203, "server": "gunicorn"}
+{"timestamp": "2026-11-27T08:22:05+00:00", "method": "GET", "path": "/health", "status": 200, "latency_ms": 1.88, "worker_pid": 93334, "remote_addr": "127.0.0.1", "content_length": null, "server": "gunicorn"}
+{"timestamp": "2026-11-27T08:22:05+00:00", "method": "GET", "path": "/metrics", "status": 200, "latency_ms": 1.79, "worker_pid": 93334, "remote_addr": "127.0.0.1", "content_length": null, "server": "gunicorn"}
+```
+
+```json
+{"timestamp": "2026-11-27T08:22:05+00:00", "content_id": "206661ea-b568-4bbf-b9e4-5d3524ff61c6", "creator_id": "u9_flood_1795767724", "guess": "unsure", "model_score": 0.3289, "style_score": 0.7741, "combined_score": 0.5152, "label": "We could not determine with confidence whether this text was written by a human or an AI. Because automated tools cannot account for every unique writing style, we encourage you to review this work in context.", "status": "decided", "latency_ms": 43.34, "model_ms": 42.99, "style_ms": 0.03, "cold_start": false, "input_chars": 154}
+{"timestamp": "2026-11-27T08:22:05+00:00", "creator_id": "u9_flood_1795767724", "event": "rejected", "status": "rejected", "reason": "rate_limited", "limit": "10 per 1 minute"}
+```
+
+---
+
 📖 **How to run this project: [RUNNING.md](RUNNING.md)**

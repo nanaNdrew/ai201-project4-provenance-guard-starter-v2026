@@ -86,7 +86,8 @@ position.**
 | Route | State | What it does |
 |---|---|---|
 | `POST /ping` | **works** | The example. Don't edit it |
-| `GET /health` | **works** | Is the service up, is the model loaded |
+| `GET /health` | **works** | Is the service up, is the model loaded, PID, and RSS memory |
+| `GET /metrics` | **works** | Live session request counts, cold/warm latencies, and audit summary |
 | `GET /log` | **works** | The audit log, as JSON |
 | `POST /submit` | **you build it** | Milestones 3, 4, 5 |
 | `POST /appeal` | **you build it** | Milestone 5 |
@@ -98,13 +99,15 @@ position.**
 | Command | What it does |
 |---|---|
 | `python test.py` | Checks your environment |
-| `python app.py` | Runs the service |
+| `python app.py` | Runs the Flask development server |
+| `gunicorn -c gunicorn.conf.py app:app` | Runs the production `gunicorn` server (`0.0.0.0:8000`) — **unit 9** |
 | `python detector.py` | Downloads the model and scores a sample — **run before class** |
 | `python detector.py "some text"` | Score one piece of text from the terminal |
 | `python stylometry.py "some text"` | Your style measures, on one piece of text |
 | `python run_attacks.py --set <folder>` | The attack set — **unit 8** |
 | `python run_attacks.py --flood 15` | Push past your rate limit and print the status codes — **unit 8** |
 | `python run_eval.py --label before` | Your five criteria, three trials — **unit 8** |
+| `python run_instrument.py --label session1 --test-rate-limit` | Verifies Unit 9 latency, logging, `/metrics`, and `429` under `gunicorn` — **unit 9** |
 
 ---
 
@@ -193,19 +196,41 @@ hosted one.
 
 Flask's built-in server says "development server" on startup because that's
 what it is. A real one comes from `gunicorn`, which is in
-`requirements.txt` and unused until now:
+`requirements.txt` and configured in `gunicorn.conf.py`:
 
 ```bash
-gunicorn app:app --bind 0.0.0.0:$PORT
+gunicorn -c gunicorn.conf.py app:app
 ```
+
+From a clean checkout, the full Path B startup sequence is:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+python detector.py                     # ensures ~525 MB gpt2 cache exists
+gunicorn -c gunicorn.conf.py app:app   # binds 0.0.0.0:8000 (1 worker, 4 gthread threads)
+```
+
+In another terminal, run the instrumentation verification suite:
+
+```bash
+python run_instrument.py --label session1 --test-rate-limit
+```
+
+Environment requirements:
+- **Python**: `3.11`, `3.12`, or `3.13` (tested on `3.13.16`; `3.14` is unsupported)
+- **Pinned dependencies**: `requirements.txt` (`flask>=3.0,<4.0`, `flask-limiter>=3.5,<4.0`, `requests>=2.31,<3.0`, `transformers>=4.44,<5.0`, `torch>=2.2,<3.0`, `gunicorn>=21.2,<24.0`, `certifi>=2026.10.19`)
+- **Model files**: `gpt2` downloaded into `~/.cache/huggingface/hub/models--gpt2` (`~525 MB` on disk)
 
 Two settings do the work, and both read the environment:
 
 | Variable | Default | What it does |
 |---|---|---|
-| `HOST` | `127.0.0.1` | Loopback — your machine only. A host needs `0.0.0.0`, or nothing outside the box can reach the service and it looks like the app is down |
-| `PORT` | `5000` | Most hosts hand you a port in `PORT` and expect you to bind exactly that one |
+| `HOST` | `127.0.0.1` (`0.0.0.0` in `gunicorn.conf.py`) | Loopback for local `app.py`; `0.0.0.0` under `gunicorn` |
+| `PORT` | `5000` (`8000` in `gunicorn.conf.py`) | `gunicorn.conf.py` defaults to `8000` to avoid macOS AirPlay Receiver on `5000` |
 | `AI201_DEBUG` | `1` | Debug mode. Off automatically whenever `HOST` isn't loopback — an interactive debugger on a public address is a stranger's Python prompt inside your process |
+| `AI201_PRELOAD_MODEL` | `0` | Set to `1` to load `gpt2` at worker boot instead of on the first `/submit` request |
 
 Nothing about your local workflow changes. With no variables set you get
 `http://127.0.0.1:5000` and every `curl` above still works.
@@ -239,16 +264,19 @@ your write-up; that's the deliverable.
 | File | What it does |
 |---|---|
 | `config.py` | Every setting: thresholds, weights, rate limits, the model |
-| `app.py` | The service. `/ping` and `/log` work; `/submit` and `/appeal` are yours |
+| `gunicorn.conf.py` | Production WSGI settings (`0.0.0.0:8000`, `1` worker, `4` threads, `120s` timeout) |
+| `app.py` | The service (`/ping`, `/health`, `/metrics`, `/log`, `/submit`, `/appeal`) |
 | `detector.py` | Signal one — the local model. Given to you |
 | `stylometry.py` | Signal two. **Stubs — you build these** |
 | `scoring.py` | Combining and labelling. **Stubs — you build these** |
-| `audit.py` | The audit log writer. Given to you |
+| `audit.py` | Thread- and process-safe JSONL writers for `audit.jsonl` and `requests.jsonl` |
 | `run_attacks.py` | Runs the attack set — **unit 8** |
 | `run_eval.py` | Runs your criteria three times — **unit 8** |
+| `run_instrument.py` | Runs Unit 9 production checks & records cold/warm latencies — **unit 9** |
 | `scenarios.py` | What your test runs. **You fill this in** |
-| `criteria.md` | Your five criteria. **You write all five** |
-| `logs/audit.jsonl` | Your audit log. **Commit it** |
+| `criteria.md` | Your acceptance criteria (Units 7–9) |
+| `logs/audit.jsonl` | Your decision & rejection audit log. **Commit it** |
+| `logs/requests.jsonl` | Full-request HTTP telemetry log (`latency_ms`, `status`, `pid`). **Commit it** |
 | `results/` | Attack runs and run logs. **Commit them** |
 
 ---
