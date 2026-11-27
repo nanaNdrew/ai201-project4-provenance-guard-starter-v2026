@@ -127,26 +127,42 @@ A reliable web service must never crash or leak internal tracebacks on unexpecte
 
 ## Unit 9 — Operational Acceptance Criteria (Shape A: Deploy and instrument)
 
-Running on **Path B (local production server via `gunicorn`, with committed logs)** because `torch` + `gpt2` require ~1 GB+ RAM and exceed a 512 MB free-tier host.
+Running on **Path B (local production server via `gunicorn`, with committed logs)** because `torch` + `gpt2` require ~766–851 MiB RAM and exceed a 512 MiB free-tier host.
 
-### U9-1. Clean production startup and health telemetry
-Starting the service with `gunicorn -c gunicorn.conf.py app:app` boots cleanly, and `GET /health` responds with HTTP 200 in under 2,000 ms reporting `server: "gunicorn"`, `rate_limiting: true`, active `pid`, and current resident memory `rss_mb`.
+## 6. Clean-clone `gunicorn` startup and `/health` memory telemetry
+Starting `gunicorn -c gunicorn.conf.py app:app` from a fresh checkout using Python 3.13 answers `GET /health` with HTTP `200` in under `2,000 ms`, reporting `server: "gunicorn"`, `rate_limiting: true`, `detector_loaded: false` with `rss_mb` under `100 MiB` before the first `/submit`, and `detector_loaded: true` with `rss_mb` between `600 MiB` and `1,200 MiB` after loading `gpt2`.
 
-**Why this target:**
-A service that only runs under Flask's single-process development server is not deployable. Verifying that `gunicorn` starts cleanly and exposes process health and memory footprint confirms the run path is reproducible and proves the 512 MB host arithmetic empirically.
-
----
-
-### U9-2. Warm `/submit` latency SLA vs. cold model load
-After the initial `POST /submit` loads `gpt2` into memory (`cold_start: true`, completing within 30,000 ms), 100% of subsequent warm `POST /submit` requests (at least 8 requests across human, ambiguous, and AI inputs) complete in under 2,500 ms each with a mean warm latency under 1,000 ms.
-
-**Why this target:**
-Loading `gpt2` from disk on the first request dominates startup latency, whereas steady-state requests run inline in RAM. Measuring and separating cold-start vs. warm latency ensures operational SLAs reflect real steady-state throughput rather than conflating model initialization with per-request cost.
+**Why this target (and not stricter or looser):**
+Verifying both pre-load (`< 100 MiB`) and post-load (`600–1,200 MiB`) RSS proves lazy loading works and empirically demonstrates why Provenance Guard cannot fit on a 512 MiB free host. A stricter `100 ms` boot window is unnecessary over a cold Python process import, while a looser `4,000 MiB` ceiling would fail to catch accidentally spawning multiple `gpt2` copies across `workers > 1`.
 
 ---
 
-### U9-3. Full-request structured logging and live metrics accuracy
-100% of HTTP requests across `/ping`, `/health`, `/submit`, `/appeal`, `/metrics`, `/log`, and `400`/`413`/`429` rejections return an `X-Response-Time-Ms` header, append a valid JSON record to `logs/requests.jsonl`, and reconcile with `GET /metrics` (total request count, status distribution, and warm/cold `/submit` latency stats).
+## 7. Cold vs. warm `/submit` latency and 10-run compute cost SLA
+The cold first `POST /submit` completes within `30,000 ms` (`cold_start: true`), and across `10` consecutive warm `POST /submit` requests (`150–300` characters across human, ambiguous, and AI prose), `100%` (10 of 10) complete under `2,500 ms` with an average server compute time under `0.15 s` (`150 ms`).
 
-**Why this target:**
-An audit log alone misses health checks, latency regressions, and traffic volume. Full-request structured logging alongside `/metrics` provides the operational visibility required to monitor performance, verify rate limiting under `gunicorn`, and diagnose bottlenecks without guessing.
+**Why this target (and not stricter or looser):**
+Separating the one-time `~4.7 s` model load from steady-state requests prevents startup I/O from distorting per-request SLAs. A stricter `20 ms` warm limit is unattainable for `gpt2` forward passes on CPU (`~45 ms` measured), whereas a looser `5,000 ms` warm limit would hide a catastrophic regression where `detector._load()` reloads weights on every request.
+
+---
+
+## 8. Full-request structured logging and `/metrics` reconciliation
+`100%` of HTTP requests across `/ping`, `/health`, `/submit`, `/appeal`, `/metrics`, `/log`, and rejected calls emit an `X-Response-Time-Ms` header, append a valid JSON record containing `timestamp`, `duration_ms`, `cpu_ms`, `input`, `output`, and `worker_pid` to `logs/requests.jsonl`, and `GET /metrics` reports `session.requests_total` matching the exact count of requests sent prior to `/metrics` in that `gunicorn` session.
+
+**Why this target (and not stricter or looser):**
+`100%` logging and header coverage is required because even a small unlogged gap (such as middleware-level `429` rejections) blinds incident debugging and traffic auditing. A looser `90%` threshold would mask broken `after_request` hooks on error paths, while checking exact session counter equality guarantees zero race-condition drift under `gthread`.
+
+---
+
+## 9. Failure-path resilience and structured error logging under `gunicorn`
+Across `4` bad-path scenarios — empty `text` (`400`), oversized `>50,000`-char `text` (`413`), a `12`-request single-creator burst tripping rate limiting (`>= 2` HTTP `429` responses), and unavailable model (`DetectorUnavailable` returning `503` JSON) — `100%` (4 of 4) return structured JSON error payloads (`0` unhandled `500` HTML tracebacks) and write corresponding failure records to both `logs/requests.jsonl` and `logs/audit.jsonl`.
+
+**Why this target (and not stricter or looser):**
+An unhandled exception or silent `429` leaves no forensic trail and exposes internal tracebacks to callers. Covering all four failure layers (route validation `400`/`413`, `Flask-Limiter` `429`, and model-loader `503`) rather than a single `400` check tests every middleware boundary; relaxing to `< 100%` would permit silent crashes in production.
+
+---
+
+## 10. Zero regression on the original Unit 7/8 evaluation suite under `gunicorn`
+Running `run_eval.py` (5 scenarios × 3 trials = `165` HTTP requests) against live `gunicorn -c gunicorn.conf.py app:app` produces `0` HTTP `500` errors, at most `1/10` false positives on Criterion 1 across all 3 trials, `100%` (`15/15`) valid `/appeal` transitions to `under_review`, and `100%` (`30/30`) `400`/`413` rejections on malformed inputs.
+
+**Why this target (and not stricter or looser):**
+Adding `gunicorn`, `after_request` telemetry, and `fcntl.flock` log locking must not alter scoring decisions, thresholds, or route contracts. Requiring `0` regressions on `500`s, appeals, false positives, and input validation directly verifies backward compatibility; demanding Criterion 2 or 3 shifts without changing `scoring.py` would confuse deployment with threshold re-tuning.
