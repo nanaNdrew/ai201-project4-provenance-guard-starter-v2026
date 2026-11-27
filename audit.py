@@ -157,6 +157,19 @@ def _read_jsonl(path: Path, limit: int | None = None) -> list[dict]:
     return entries[-limit:] if limit else entries
 
 
+def _count_jsonl(path: Path) -> int:
+    """Count non-empty JSONL records without deserializing every historical line."""
+    if not path.exists():
+        return 0
+    with path.open("rb") as f:
+        return sum(1 for line in f if line.strip())
+
+
+def count_entries() -> int:
+    """Return the number of non-empty entries in `logs/audit.jsonl`."""
+    return _count_jsonl(config.AUDIT_LOG)
+
+
 def read_entries(limit: int | None = None) -> list[dict]:
     """
     Read the log back, oldest first. `limit` keeps the most recent N.
@@ -196,6 +209,11 @@ def log_request(
     }
     entry.update(extra)
     return _append_jsonl(config.REQUEST_LOG, entry)
+
+
+def count_request_entries() -> int:
+    """Return the number of non-empty entries in `logs/requests.jsonl`."""
+    return _count_jsonl(config.REQUEST_LOG)
 
 
 def read_request_entries(limit: int | None = None) -> list[dict]:

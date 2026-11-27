@@ -332,8 +332,8 @@ def health():
         "model_load_ms": model_load_ms,
         "rate_limiting": config.RATE_LIMITING_ENABLED,
         "requests_total": requests_total,
-        "log_entries": len(audit.read_entries()),
-        "request_log_entries": len(audit.read_request_entries()),
+        "log_entries": audit.count_entries(),
+        "request_log_entries": audit.count_request_entries(),
     })
 
 
