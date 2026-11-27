@@ -15,13 +15,14 @@ writes a committed report under results/prod_run_<stamp>[_<label>].md.
 import argparse
 import datetime as dt
 import json
+import os
 import statistics
 import sys
 import time
 
 import config
 
-DEFAULT_URL = f"http://127.0.0.1:{config.PORT}"
+DEFAULT_URL = f"http://127.0.0.1:{os.getenv('PORT', '8000')}"
 
 WARM_SAMPLES = [
     (

@@ -12,7 +12,7 @@ and keeps Flask-Limiter's in-memory counters consistent across requests.
 import os
 
 _host = os.getenv("HOST", "0.0.0.0")
-_port = os.getenv("PORT", "5000")
+_port = os.getenv("PORT", "8000")
 
 bind = f"{_host}:{_port}"
 workers = int(os.getenv("GUNICORN_WORKERS", "1"))
