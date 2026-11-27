@@ -11,7 +11,7 @@ assumed — the starter ships one that already answers.
 ## Before your first class
 
 ```bash
-python3 -m venv .venv
+python3.13 -m venv .venv           # use Python 3.11, 3.12, or 3.13 (NOT 3.14)
 source .venv/bin/activate          # Windows: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 python test.py
@@ -205,17 +205,18 @@ gunicorn -c gunicorn.conf.py app:app
 From a clean checkout, the full Path B startup sequence is:
 
 ```bash
-python3 -m venv .venv
+python3.13 -m venv .venv               # use Python 3.11–3.13 (NOT 3.14)
 source .venv/bin/activate
 pip install -r requirements.txt
 python detector.py                     # ensures ~525 MB gpt2 cache exists
 gunicorn -c gunicorn.conf.py app:app   # binds 0.0.0.0:8000 (1 worker, 4 gthread threads)
 ```
 
-In another terminal, run the instrumentation verification suite:
+In another terminal, run the instrumentation verification suite (and pass `--url http://127.0.0.1:8000` if running `run_eval.py` or `run_attacks.py` against `gunicorn`):
 
 ```bash
 python run_instrument.py --label session1 --test-rate-limit
+python run_eval.py --url http://127.0.0.1:8000 --label unit9_regression
 ```
 
 Environment requirements:

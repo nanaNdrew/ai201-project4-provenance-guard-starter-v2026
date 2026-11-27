@@ -34,6 +34,7 @@ import time
 import uuid
 
 from flask import Flask, g, jsonify, request
+from werkzeug.exceptions import HTTPException
 
 import audit
 import config
@@ -82,10 +83,64 @@ def _percentile(values: list[float], pct: float) -> float | None:
     return round(ordered[idx], 2)
 
 
+def _summarize_request_input() -> dict:
+    """Build a bounded, structured input summary for request telemetry."""
+    if request.method == "GET":
+        return {"query": dict(request.args)} if request.args else {}
+    payload = request.get_json(silent=True)
+    if isinstance(payload, dict):
+        summary = {}
+        if "creator_id" in payload:
+            cid = payload.get("creator_id")
+            summary["creator_id"] = cid if isinstance(cid, str) else type(cid).__name__
+        if "text" in payload:
+            txt = payload.get("text")
+            if isinstance(txt, str):
+                summary["text_chars"] = len(txt)
+                summary["text_preview"] = txt[:60]
+            else:
+                summary["text_type"] = type(txt).__name__
+        if "content_id" in payload:
+            summary["content_id"] = payload.get("content_id")
+        if "reasoning" in payload and isinstance(payload.get("reasoning"), str):
+            summary["reasoning_chars"] = len(payload["reasoning"])
+        if "message" in payload:
+            summary["message"] = payload.get("message")
+        return summary
+    return {
+        "raw_content_type": request.content_type,
+        "content_length": request.content_length,
+    }
+
+
+def _summarize_response_output(response) -> dict:
+    """Build a bounded, structured output summary from the JSON response."""
+    data = response.get_json(silent=True)
+    if not isinstance(data, dict):
+        return {"status": response.status_code}
+    keys = (
+        "ok",
+        "content_id",
+        "guess",
+        "combined_score",
+        "confidence",
+        "status",
+        "error",
+        "message",
+        "server",
+        "rss_mb",
+    )
+    out = {k: data[k] for k in keys if k in data}
+    if not out:
+        out["keys"] = sorted(data.keys())[:8]
+    return out
+
+
 @app.before_request
 def _start_request_timer():
-    """Capture high-resolution start time before rate limiting or routing runs."""
+    """Capture high-resolution wall and CPU start times before routing."""
     g.req_start = time.perf_counter()
+    g.cpu_start = time.process_time()
     g.req_meta = {}
 
 
@@ -93,7 +148,9 @@ def _start_request_timer():
 def _record_request_telemetry(response):
     """Attach latency header, update session counters, and log to requests.jsonl."""
     start = getattr(g, "req_start", None)
+    cpu_start = getattr(g, "cpu_start", None)
     latency_ms = round((time.perf_counter() - start) * 1000, 2) if start is not None else 0.0
+    cpu_ms = round((time.process_time() - cpu_start) * 1000, 2) if cpu_start is not None else 0.0
     response.headers["X-Response-Time-Ms"] = str(latency_ms)
 
     route_key = request.path
@@ -120,14 +177,36 @@ def _record_request_telemetry(response):
         method=request.method,
         path=route_key,
         status=response.status_code,
-        latency_ms=latency_ms,
+        duration_ms=latency_ms,
+        cpu_ms=cpu_ms,
         worker_pid=os.getpid(),
+        input_data=_summarize_request_input(),
+        output_data=_summarize_response_output(response),
         remote_addr=request.remote_addr,
         content_length=request.content_length,
         server=_server_mode(),
         **meta,
     )
     return response
+
+
+@app.errorhandler(Exception)
+def _handle_unexpected_error(exc):
+    """Ensure unhandled exceptions leave a structured error record and return JSON."""
+    if isinstance(exc, HTTPException):
+        return exc
+    payload = request.get_json(silent=True)
+    creator_id = payload.get("creator_id", "unknown") if isinstance(payload, dict) else "unknown"
+    audit.log_rejection(
+        creator_id=creator_id if isinstance(creator_id, str) else "unknown",
+        reason="internal_error",
+        detail=f"{type(exc).__name__}: {exc}",
+        path=request.path,
+    )
+    return jsonify({
+        "error": "internal_error",
+        "message": "An unexpected internal error occurred.",
+    }), 500
 
 
 if config.PRELOAD_MODEL:
@@ -360,6 +439,9 @@ def submit():
     except ValueError as exc:
         audit.log_rejection(creator_id=creator_id, reason="text_too_short", detail=str(exc))
         return jsonify({"error": "bad_request", "message": str(exc)}), 400
+    except detector.DetectorUnavailable as exc:
+        audit.log_rejection(creator_id=creator_id, reason="detector_unavailable", detail=str(exc))
+        return jsonify({"error": "service_unavailable", "message": str(exc)}), 503
     model_ms = round((time.perf_counter() - t_model_start) * 1000, 2)
     cold_start = (not was_loaded) and (detector._model is not None)
 

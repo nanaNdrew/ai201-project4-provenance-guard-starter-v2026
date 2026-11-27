@@ -74,6 +74,18 @@ WARM_SAMPLES = [
         "efficiency. By leveraging distributed infrastructure, teams can deploy resilient "
         "services while optimizing resource allocation across global regions.",
     ),
+    (
+        "human_4",
+        "We hiked six miles up the ridge trail under overcast skies. Just as we reached "
+        "the rocky summit overlooking the lake, the cloud cover broke and sunlight lit up "
+        "the autumn trees along the valley floor.",
+    ),
+    (
+        "ai_4",
+        "Effective cybersecurity strategies require continuous monitoring, robust access "
+        "controls, and proactive vulnerability management. Organizations that prioritize "
+        "defense-in-depth architectures significantly reduce operational risk.",
+    ),
 ]
 
 COLD_SAMPLE = (
@@ -138,7 +150,7 @@ def main():
         timeout=args.timeout,
     )
 
-    # 3. 8 warm /submit requests
+    # 3. 10 warm /submit requests (also serves as the 10-run compute cost measurement)
     warm_results = []
     stamp = int(time.time())
     for idx, (tag, text) in enumerate(WARM_SAMPLES, 1):
@@ -204,6 +216,10 @@ def main():
     headers_present = all(r["header_ms"] is not None for r in all_checks) and flood_headers_ok
 
     warm_latencies = [r["data"].get("latency_ms", r["wall_ms"]) for _, r in warm_results]
+    warm_wall_s = [round(r["wall_ms"] / 1000.0, 4) for _, r in warm_results]
+    warm_server_s = [round(ms / 1000.0, 4) for ms in warm_latencies]
+    avg_wall_s = round(statistics.mean(warm_wall_s), 4)
+    avg_server_s = round(statistics.mean(warm_server_s), 4)
     warm_max = max(warm_latencies)
     warm_mean = round(statistics.mean(warm_latencies), 2)
     cold_ms = cold_res["data"].get("latency_ms", cold_res["wall_ms"])
@@ -288,6 +304,14 @@ def main():
         ])
 
     lines.extend([
+        "## What It Costs (10 Warm Runs — Seconds of Compute)",
+        "",
+        "- Cost metric: **seconds of compute** (`$0.00` API spend — local `gpt2` + stylometry on CPU)",
+        f"- Runs measured: `{len(warm_results)}` warm `POST /submit` calls",
+        f"- Average server compute time per run: `{avg_server_s:.4f} s` (`{warm_mean:.2f} ms`)",
+        f"- Average end-to-end HTTP wall time per run: `{avg_wall_s:.4f} s`",
+        f"- Individual server run durations (s): `{', '.join(f'{s:.4f}' for s in warm_server_s)}`",
+        "",
         "## Live `/health` (post-load)",
         "",
         "```json",
