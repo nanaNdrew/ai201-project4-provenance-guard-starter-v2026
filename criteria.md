@@ -122,3 +122,31 @@ A reliable web service must never crash or leak internal tracebacks on unexpecte
      A number you missed stays where it is, gets diagnosed, and gets a fix
      attempted. That's where the points are.
      ───────────────────────────────────────────────────────────────────────── -->
+
+---
+
+## Unit 9 — Operational Acceptance Criteria (Shape A: Deploy and instrument)
+
+Running on **Path B (local production server via `gunicorn`, with committed logs)** because `torch` + `gpt2` require ~1 GB+ RAM and exceed a 512 MB free-tier host.
+
+### U9-1. Clean production startup and health telemetry
+Starting the service with `gunicorn -c gunicorn.conf.py app:app` boots cleanly, and `GET /health` responds with HTTP 200 in under 2,000 ms reporting `server: "gunicorn"`, `rate_limiting: true`, active `pid`, and current resident memory `rss_mb`.
+
+**Why this target:**
+A service that only runs under Flask's single-process development server is not deployable. Verifying that `gunicorn` starts cleanly and exposes process health and memory footprint confirms the run path is reproducible and proves the 512 MB host arithmetic empirically.
+
+---
+
+### U9-2. Warm `/submit` latency SLA vs. cold model load
+After the initial `POST /submit` loads `gpt2` into memory (`cold_start: true`, completing within 30,000 ms), 100% of subsequent warm `POST /submit` requests (at least 8 requests across human, ambiguous, and AI inputs) complete in under 2,500 ms each with a mean warm latency under 1,000 ms.
+
+**Why this target:**
+Loading `gpt2` from disk on the first request dominates startup latency, whereas steady-state requests run inline in RAM. Measuring and separating cold-start vs. warm latency ensures operational SLAs reflect real steady-state throughput rather than conflating model initialization with per-request cost.
+
+---
+
+### U9-3. Full-request structured logging and live metrics accuracy
+100% of HTTP requests across `/ping`, `/health`, `/submit`, `/appeal`, `/metrics`, `/log`, and `400`/`413`/`429` rejections return an `X-Response-Time-Ms` header, append a valid JSON record to `logs/requests.jsonl`, and reconcile with `GET /metrics` (total request count, status distribution, and warm/cold `/submit` latency stats).
+
+**Why this target:**
+An audit log alone misses health checks, latency regressions, and traffic volume. Full-request structured logging alongside `/metrics` provides the operational visibility required to monitor performance, verify rate limiting under `gunicorn`, and diagnose bottlenecks without guessing.

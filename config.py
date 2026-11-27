@@ -107,4 +107,12 @@ RATE_LIMIT_STORAGE = "memory://"
 
 LOG_DIR = ROOT / "logs"
 AUDIT_LOG = LOG_DIR / "audit.jsonl"
+REQUEST_LOG = LOG_DIR / "requests.jsonl"
 RESULTS_DIR = ROOT / "results"
+
+# ─── Production / Instrumentation (UNIT 9) ───────────────────────────────────
+
+# Set AI201_PRELOAD_MODEL=1 to warm up GPT-2 during worker boot instead of on
+# the first /submit request. Left off by default so cold vs. warm latency can
+# be observed directly.
+PRELOAD_MODEL = os.getenv("AI201_PRELOAD_MODEL", "0") == "1"
