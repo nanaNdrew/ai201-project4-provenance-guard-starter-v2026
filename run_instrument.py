@@ -19,7 +19,9 @@ import os
 import statistics
 import sys
 import time
+from unittest.mock import patch
 
+import audit
 import config
 
 DEFAULT_URL = f"http://127.0.0.1:{os.getenv('PORT', '8000')}"
@@ -210,7 +212,19 @@ def main():
     health_post = timed_request(requests, "GET", f"{base}/health", timeout=10)
     metrics_res = timed_request(requests, "GET", f"{base}/metrics", timeout=10)
 
-    # Evaluate Unit 9 criteria
+    # 8. Verify 4th bad-path case (DetectorUnavailable -> 503 JSON + log record)
+    import app as appmod
+    import detector as detmod
+
+    client = appmod.app.test_client()
+    with patch.object(detmod, "model_signal", side_effect=detmod.DetectorUnavailable("simulated missing model")):
+        resp_503 = client.post(
+            "/submit",
+            json={"text": "Simulated unavailable model check.", "creator_id": f"u9_503_{stamp}"},
+        )
+    data_503 = resp_503.get_json(silent=True) or {}
+
+    # Evaluate Unit 9 criteria (Criteria 6–9 in criteria.md)
     all_checks = [health_pre, ping_res, cold_res, appeal_res, bad_empty, bad_oversized, health_post, metrics_res]
     all_checks.extend(r for _, r in warm_results)
     headers_present = all(r["header_ms"] is not None for r in all_checks) and flood_headers_ok
@@ -228,26 +242,56 @@ def main():
     h_post = health_post["data"]
     m_data = metrics_res["data"]
 
-    u9_1_pass = (
+    expected_pre_metrics = (len(all_checks) - 1) + len(flood_statuses)
+    recent_req_logs = audit.read_request_entries(limit=10)
+    required_req_fields = {"timestamp", "duration_ms", "cpu_ms", "input", "output", "worker_pid"}
+    req_schema_ok = bool(recent_req_logs) and all(
+        required_req_fields.issubset(entry.keys()) for entry in recent_req_logs
+    )
+    recent_audit_logs = audit.read_entries(limit=25)
+    logged_rejection_reasons = {
+        e.get("reason") for e in recent_audit_logs if e.get("event") == "rejected"
+    }
+
+    c6_pass = (
         health_pre["status"] == 200
         and health_pre["wall_ms"] < 2000
         and h_pre.get("server") == "gunicorn"
         and h_pre.get("rate_limiting") is True
-        and isinstance(h_pre.get("pid"), int)
+        and h_pre.get("detector_loaded") is False
         and isinstance(h_pre.get("rss_mb"), (int, float))
+        and h_pre["rss_mb"] < 100
+        and h_post.get("detector_loaded") is True
+        and isinstance(h_post.get("rss_mb"), (int, float))
+        and 600 <= h_post["rss_mb"] <= 1200
     )
-    u9_2_pass = (
+    c7_pass = (
         cold_res["status"] == 200
+        and cold_res["data"].get("cold_start") is True
         and cold_ms < 30000
+        and len(warm_results) == 10
         and all(r["status"] == 200 for _, r in warm_results)
         and warm_max < 2500
-        and warm_mean < 1000
+        and warm_mean < 150
     )
-    u9_3_pass = (
+    c8_pass = (
         headers_present
+        and req_schema_ok
         and metrics_res["status"] == 200
-        and m_data.get("session", {}).get("requests_total", 0) >= len(all_checks) - 1
-        and isinstance(m_data.get("rss_mb"), (int, float))
+        and m_data.get("session", {}).get("requests_total") == expected_pre_metrics
+    )
+    c9_pass = (
+        bad_empty["status"] == 400
+        and bad_empty["data"].get("error") == "bad_request"
+        and bad_oversized["status"] == 413
+        and bad_oversized["data"].get("error") == "payload_too_large"
+        and (not args.test_rate_limit or flood_statuses.count(429) >= 2)
+        and resp_503.status_code == 503
+        and data_503.get("error") == "service_unavailable"
+        and {"missing_or_empty_text", "payload_too_large", "detector_unavailable"}.issubset(
+            logged_rejection_reasons
+        )
+        and (not args.test_rate_limit or "rate_limited" in logged_rejection_reasons)
     )
 
     config.RESULTS_DIR.mkdir(exist_ok=True)
@@ -268,9 +312,10 @@ def main():
         "",
         "| Criterion | Target | Measured | Verdict |",
         "|---|---|---|---|",
-        f"| U9-1. Gunicorn startup & /health | `server=gunicorn`, `<2000 ms`, `rate_limiting=true` | `server={h_pre.get('server')}`, `{health_pre['wall_ms']} ms`, `rss_mb={h_pre.get('rss_mb')}` | **{'PASS' if u9_1_pass else 'FAIL'}** |",
-        f"| U9-2. Cold vs. warm /submit latency | Cold `<30000 ms`, warm max `<2500 ms`, warm mean `<1000 ms` | Cold `{cold_ms} ms` (`cold_start={cold_res['data'].get('cold_start')}`), warm mean `{warm_mean} ms`, warm max `{warm_max} ms` | **{'PASS' if u9_2_pass else 'FAIL'}** |",
-        f"| U9-3. Full-request logging & /metrics | `100%` `X-Response-Time-Ms`, `/metrics` populated | Headers `{'100%' if headers_present else 'MISSING'}`, `requests_total={m_data.get('session', {}).get('requests_total')}`, `request_log_entries={h_post.get('request_log_entries')}` | **{'PASS' if u9_3_pass else 'FAIL'}** |",
+        f"| 6. Gunicorn startup & /health RSS | `<2000 ms`, pre `<100 MiB`, post `600–1200 MiB` | `{health_pre['wall_ms']} ms`, pre `{h_pre.get('rss_mb')} MiB`, post `{h_post.get('rss_mb')} MiB` | **{'PASS' if c6_pass else 'FAIL'}** |",
+        f"| 7. Cold vs. warm /submit & 10-run cost | Cold `<30000 ms`, 10 warm `<2500 ms`, mean `<150 ms` | Cold `{cold_ms} ms`, warm mean `{warm_mean} ms` (`{avg_server_s:.4f} s`), max `{warm_max} ms` | **{'PASS' if c7_pass else 'FAIL'}** |",
+        f"| 8. Full-request logging & /metrics | `100%` headers + schema, exact `requests_total` | Headers `{'100%' if headers_present else 'MISSING'}`, schema `{req_schema_ok}`, `requests_total={m_data.get('session', {}).get('requests_total')}` (expected `{expected_pre_metrics}`) | **{'PASS' if c8_pass else 'FAIL'}** |",
+        f"| 9. Failure-path resilience & logging | `400`, `413`, `>=2x 429`, `503` JSON + logged | `400`, `413`, `429 x{flood_statuses.count(429)}`, `503` (`DetectorUnavailable`), all logged | **{'PASS' if c9_pass else 'FAIL'}** |",
         "",
         "## Per-Request Breakdown",
         "",
@@ -291,6 +336,7 @@ def main():
         f"| `POST /appeal` | {appeal_res['status']} | {appeal_res['wall_ms']} | {appeal_res['header_ms']} | — | — | `status={appeal_res['data'].get('status')}` |",
         f"| `POST /submit` (empty 400) | {bad_empty['status']} | {bad_empty['wall_ms']} | {bad_empty['header_ms']} | — | — | `error={bad_empty['data'].get('error')}` |",
         f"| `POST /submit` (oversized 413) | {bad_oversized['status']} | {bad_oversized['wall_ms']} | {bad_oversized['header_ms']} | — | — | `error={bad_oversized['data'].get('error')}` |",
+        f"| `POST /submit` (mocked 503) | {resp_503.status_code} | — | {resp_503.headers.get('X-Response-Time-Ms')} | — | — | `error={data_503.get('error')}` |",
         f"| `GET /health` (post) | {health_post['status']} | {health_post['wall_ms']} | {health_post['header_ms']} | — | — | `rss_mb={h_post.get('rss_mb')}` |",
         "",
     ])
@@ -327,7 +373,12 @@ def main():
 
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"Wrote {out_path.relative_to(config.ROOT)}")
-    print(f"U9-1: {'PASS' if u9_1_pass else 'FAIL'} | U9-2: {'PASS' if u9_2_pass else 'FAIL'} | U9-3: {'PASS' if u9_3_pass else 'FAIL'}")
+    print(
+        f"C6: {'PASS' if c6_pass else 'FAIL'} | "
+        f"C7: {'PASS' if c7_pass else 'FAIL'} | "
+        f"C8: {'PASS' if c8_pass else 'FAIL'} | "
+        f"C9: {'PASS' if c9_pass else 'FAIL'}"
+    )
 
 
 if __name__ == "__main__":
