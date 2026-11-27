@@ -21,12 +21,19 @@ Routes:
     POST /submit      ← YOU BUILD THIS (Milestone 3, 4, 5)
     POST /appeal      ← YOU BUILD THIS (Milestone 5)
     GET  /log         the audit log. Already works
-    GET  /health      is the service up, and is the model loaded
+    GET  /health      is the service up, is the model loaded, and process stats
+    GET  /metrics     live session telemetry, latencies, and audit summary
 """
 
+import os
+import resource
+import statistics
+import sys
+import threading
+import time
 import uuid
 
-from flask import Flask, jsonify, request
+from flask import Flask, g, jsonify, request
 
 import audit
 import config
@@ -35,6 +42,98 @@ import scoring
 import stylometry
 
 app = Flask(__name__)
+
+_START_TIME = time.monotonic()
+_METRICS_LOCK = threading.Lock()
+_metrics = {
+    "requests_total": 0,
+    "status_counts": {},
+    "route_counts": {},
+    "cold_submit_ms": None,
+    "model_load_ms": None,
+    "warm_submit_ms": [],
+    "model_ms": [],
+    "style_ms": [],
+}
+
+
+def _server_mode() -> str:
+    """Identify whether the app is running under gunicorn or Flask dev."""
+    return "gunicorn" if "gunicorn" in sys.modules else "flask-dev"
+
+
+def _process_rss_mb() -> float:
+    """Return peak resident set size in MiB without spawning a subprocess."""
+    usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    divisor = (1024 * 1024) if sys.platform == "darwin" else 1024
+    return round(usage / divisor, 2)
+
+
+def _uptime_seconds() -> float:
+    return round(time.monotonic() - _START_TIME, 2)
+
+
+def _percentile(values: list[float], pct: float) -> float | None:
+    """Compute a sorted percentile from a list of millisecond timings."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    idx = min(max(int(round((pct / 100.0) * (len(ordered) - 1))), 0), len(ordered) - 1)
+    return round(ordered[idx], 2)
+
+
+@app.before_request
+def _start_request_timer():
+    """Capture high-resolution start time before rate limiting or routing runs."""
+    g.req_start = time.perf_counter()
+    g.req_meta = {}
+
+
+@app.after_request
+def _record_request_telemetry(response):
+    """Attach latency header, update session counters, and log to requests.jsonl."""
+    start = getattr(g, "req_start", None)
+    latency_ms = round((time.perf_counter() - start) * 1000, 2) if start is not None else 0.0
+    response.headers["X-Response-Time-Ms"] = str(latency_ms)
+
+    route_key = request.path
+    status_key = str(response.status_code)
+    meta = getattr(g, "req_meta", {}) or {}
+
+    with _METRICS_LOCK:
+        _metrics["requests_total"] += 1
+        _metrics["status_counts"][status_key] = _metrics["status_counts"].get(status_key, 0) + 1
+        _metrics["route_counts"][route_key] = _metrics["route_counts"].get(route_key, 0) + 1
+        if meta.get("scored"):
+            if meta.get("cold_start"):
+                _metrics["cold_submit_ms"] = latency_ms
+                if _metrics["model_load_ms"] is None and meta.get("model_ms") is not None:
+                    _metrics["model_load_ms"] = meta["model_ms"]
+            else:
+                _metrics["warm_submit_ms"].append(latency_ms)
+            if meta.get("model_ms") is not None:
+                _metrics["model_ms"].append(meta["model_ms"])
+            if meta.get("style_ms") is not None:
+                _metrics["style_ms"].append(meta["style_ms"])
+
+    audit.log_request(
+        method=request.method,
+        path=route_key,
+        status=response.status_code,
+        latency_ms=latency_ms,
+        worker_pid=os.getpid(),
+        remote_addr=request.remote_addr,
+        content_length=request.content_length,
+        server=_server_mode(),
+        **meta,
+    )
+    return response
+
+
+if config.PRELOAD_MODEL:
+    _preload_start = time.perf_counter()
+    detector.warm_up()
+    _metrics["model_load_ms"] = round((time.perf_counter() - _preload_start) * 1000, 2)
 
 
 # ── Rate limiting — UNIT 8 ────────────────────────────────────────────────────
@@ -138,16 +237,93 @@ def ping():
 
 @app.get("/health")
 def health():
-    """Is the service up, and has the model been downloaded yet?"""
-    import detector
-
+    """Is the service up, has the model loaded, and what is the process footprint?"""
     loaded = detector._model is not None
+    with _METRICS_LOCK:
+        model_load_ms = _metrics["model_load_ms"]
+        requests_total = _metrics["requests_total"]
     return jsonify({
         "ok": True,
+        "server": _server_mode(),
+        "pid": os.getpid(),
+        "uptime_seconds": _uptime_seconds(),
+        "rss_mb": _process_rss_mb(),
         "detector_model": config.DETECTOR_MODEL,
         "detector_loaded": loaded,
+        "model_load_ms": model_load_ms,
         "rate_limiting": config.RATE_LIMITING_ENABLED,
+        "requests_total": requests_total,
         "log_entries": len(audit.read_entries()),
+        "request_log_entries": len(audit.read_request_entries()),
+    })
+
+
+@app.get("/metrics")
+def metrics():
+    """Operational metrics: request counts, warm/cold submit latencies, and audit totals."""
+    with _METRICS_LOCK:
+        warm = list(_metrics["warm_submit_ms"])
+        cold_submit_ms = _metrics["cold_submit_ms"]
+        model_load_ms = _metrics["model_load_ms"]
+        model_ms = list(_metrics["model_ms"])
+        style_ms = list(_metrics["style_ms"])
+        requests_total = _metrics["requests_total"]
+        status_counts = dict(_metrics["status_counts"])
+        route_counts = dict(_metrics["route_counts"])
+
+    audit_entries = audit.read_entries()
+    decisions_by_guess = {"human": 0, "unsure": 0, "ai": 0}
+    appeals_total = 0
+    rejections_by_reason: dict[str, int] = {}
+
+    for entry in audit_entries:
+        event = entry.get("event")
+        if event == "appeal":
+            appeals_total += 1
+        elif event == "rejected":
+            reason = entry.get("reason") or "unknown"
+            rejections_by_reason[reason] = rejections_by_reason.get(reason, 0) + 1
+        elif entry.get("guess") in decisions_by_guess:
+            decisions_by_guess[entry["guess"]] += 1
+
+    warm_stats = {
+        "count": len(warm),
+        "min_ms": round(min(warm), 2) if warm else None,
+        "mean_ms": round(statistics.mean(warm), 2) if warm else None,
+        "p50_ms": _percentile(warm, 50),
+        "p95_ms": _percentile(warm, 95),
+        "max_ms": round(max(warm), 2) if warm else None,
+    }
+
+    return jsonify({
+        "server": _server_mode(),
+        "pid": os.getpid(),
+        "uptime_seconds": _uptime_seconds(),
+        "rss_mb": _process_rss_mb(),
+        "detector_model": config.DETECTOR_MODEL,
+        "detector_loaded": detector._model is not None,
+        "model_load_ms": model_load_ms,
+        "rate_limiting": config.RATE_LIMITING_ENABLED,
+        "session": {
+            "requests_total": requests_total,
+            "status_counts": status_counts,
+            "route_counts": route_counts,
+            "submit_latency_ms": {
+                "cold_count": 1 if cold_submit_ms is not None else 0,
+                "cold_ms": cold_submit_ms,
+                "warm": warm_stats,
+                "mean_model_ms": round(statistics.mean(model_ms), 2) if model_ms else None,
+                "mean_style_ms": round(statistics.mean(style_ms), 2) if style_ms else None,
+            },
+        },
+        "audit_summary": {
+            "total_entries": len(audit_entries),
+            "decisions_total": sum(decisions_by_guess.values()),
+            "decisions_by_guess": decisions_by_guess,
+            "appeals_total": appeals_total,
+            "rejections_total": sum(rejections_by_reason.values()),
+            "rejections_by_reason": rejections_by_reason,
+        },
     })
 
 
@@ -177,18 +353,34 @@ def submit():
         audit.log_rejection(creator_id=creator_id, reason="payload_too_large", detail=f"Length {len(text)} exceeds limit of 50000")
         return jsonify({"error": "payload_too_large", "message": "Payload exceeds maximum allowed text length of 50,000 characters."}), 413
 
+    was_loaded = detector._model is not None
+    t_model_start = time.perf_counter()
     try:
         model_score = detector.model_signal(text)
     except ValueError as exc:
         audit.log_rejection(creator_id=creator_id, reason="text_too_short", detail=str(exc))
         return jsonify({"error": "bad_request", "message": str(exc)}), 400
+    model_ms = round((time.perf_counter() - t_model_start) * 1000, 2)
+    cold_start = (not was_loaded) and (detector._model is not None)
 
     content_id = str(uuid.uuid4())
+    t_style_start = time.perf_counter()
     style_score = stylometry.style_signal(text)
+    style_ms = round((time.perf_counter() - t_style_start) * 1000, 2)
     combined_score = scoring.combine_signals(model_score, style_score)
 
     guess, label = scoring.score_to_label(combined_score)
     confidence = round(abs(combined_score - 0.5) * 2, 2)
+    latency_ms = round((time.perf_counter() - g.req_start) * 1000, 2)
+
+    g.req_meta.update({
+        "scored": True,
+        "cold_start": cold_start,
+        "model_ms": model_ms,
+        "style_ms": style_ms,
+        "input_chars": len(text),
+        "guess": guess,
+    })
 
     audit.log_decision(
         content_id=content_id,
@@ -199,6 +391,11 @@ def submit():
         combined_score=combined_score,
         label=label,
         status="decided",
+        latency_ms=latency_ms,
+        model_ms=model_ms,
+        style_ms=style_ms,
+        cold_start=cold_start,
+        input_chars=len(text),
     )
 
     return jsonify({
@@ -209,6 +406,10 @@ def submit():
         "model_score": model_score,
         "style_score": style_score,
         "combined_score": combined_score,
+        "latency_ms": latency_ms,
+        "model_ms": model_ms,
+        "style_ms": style_ms,
+        "cold_start": cold_start,
     }), 200
 
 

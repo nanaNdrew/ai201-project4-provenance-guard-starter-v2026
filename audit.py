@@ -22,6 +22,12 @@ and the one you most want to compare is the one from before the change.
 import json
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None
 
 import config
 
@@ -112,27 +118,34 @@ def log_rejection(creator_id: str, reason: str, **extra) -> dict:
     })
 
 
-def _append(entry: dict) -> dict:
+def _append_jsonl(path: Path, entry: dict) -> dict:
+    """Thread- and process-safe append of one JSON line to `path`."""
     config.LOG_DIR.mkdir(parents=True, exist_ok=True)
     line = json.dumps(entry, ensure_ascii=False)
     with _lock:
-        with config.AUDIT_LOG.open("a", encoding="utf-8") as f:
-            f.write(line + "\n")
+        with path.open("a", encoding="utf-8") as f:
+            if fcntl is not None:
+                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+            try:
+                f.write(line + "\n")
+                f.flush()
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
     return entry
 
 
-def read_entries(limit: int | None = None) -> list[dict]:
-    """
-    Read the log back, oldest first. `limit` keeps the most recent N.
+def _append(entry: dict) -> dict:
+    return _append_jsonl(config.AUDIT_LOG, entry)
 
-    A malformed line is skipped rather than raising — a log that can't be read
-    because of one bad row is worse than a log with a gap.
-    """
-    if not config.AUDIT_LOG.exists():
+
+def _read_jsonl(path: Path, limit: int | None = None) -> list[dict]:
+    """Read JSON lines from `path`, oldest first, skipping malformed lines."""
+    if not path.exists():
         return []
 
     entries = []
-    for line in config.AUDIT_LOG.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
@@ -142,6 +155,46 @@ def read_entries(limit: int | None = None) -> list[dict]:
             continue
 
     return entries[-limit:] if limit else entries
+
+
+def read_entries(limit: int | None = None) -> list[dict]:
+    """
+    Read the log back, oldest first. `limit` keeps the most recent N.
+
+    A malformed line is skipped rather than raising — a log that can't be read
+    because of one bad row is worse than a log with a gap.
+    """
+    return _read_jsonl(config.AUDIT_LOG, limit=limit)
+
+
+def log_request(
+    method: str,
+    path: str,
+    status: int,
+    latency_ms: float,
+    worker_pid: int,
+    remote_addr: str | None = None,
+    content_length: int | None = None,
+    **extra,
+) -> dict:
+    """Write one HTTP request telemetry record to `logs/requests.jsonl`."""
+    entry = {
+        "timestamp": _now(),
+        "method": method,
+        "path": path,
+        "status": status,
+        "latency_ms": latency_ms,
+        "worker_pid": worker_pid,
+        "remote_addr": remote_addr,
+        "content_length": content_length,
+    }
+    entry.update(extra)
+    return _append_jsonl(config.REQUEST_LOG, entry)
+
+
+def read_request_entries(limit: int | None = None) -> list[dict]:
+    """Read the structured HTTP request log, oldest first."""
+    return _read_jsonl(config.REQUEST_LOG, limit=limit)
 
 
 def clear() -> int:
