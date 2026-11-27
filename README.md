@@ -1172,15 +1172,17 @@ gunicorn -c gunicorn.conf.py app:app
 
 ---
 
-### Operational Criteria & Results Across Two Gunicorn Sessions
+### Operational Criteria & Results Across Five Numbered Criteria (`Criteria 6–10`)
 
-Both runs were executed against live `gunicorn` servers using [run_instrument.py](run_instrument.py) (reports committed in [results/prod_run_2026-11-27_0221_session1.md](results/prod_run_2026-11-27_0221_session1.md) and [results/prod_run_2026-11-27_0222_session2.md](results/prod_run_2026-11-27_0222_session2.md)):
+Final post-criteria verification executed against live `gunicorn` (`PID 94519`) via [run_instrument.py](run_instrument.py) ([results/prod_run_2026-11-27_0235_final_u9.md](results/prod_run_2026-11-27_0235_final_u9.md)) and [run_eval.py](run_eval.py) ([results/run_2026-11-27_0235_final_u9_eval.md](results/run_2026-11-27_0235_final_u9_eval.md)), building on earlier Sessions 1–3 (`PIDs 93252, 93334, 94162`):
 
-| Criterion ([criteria.md](criteria.md)) | Target | Session 1 (`PID 93252`) | Session 2 (`PID 93334`) | Verdict |
-|---|---|---|---|---|
-| **U9-1.** Gunicorn startup & `/health` | `server=gunicorn`, `< 2000 ms`, `rate_limiting=true` | `23.21 ms`, pre-RSS `35.48 MiB`, post-RSS `793.06 MiB` | `18.56 ms`, pre-RSS `35.64 MiB`, post-RSS `766.39 MiB` | **PASS** |
-| **U9-2.** Cold vs. warm `/submit` SLA | Cold `< 30000 ms`, warm max `< 2500 ms`, warm mean `< 1000 ms` | Cold `4796.31 ms`; warm (`n=18`) mean `45.88 ms`, p95 `54.76 ms`, max `66.76 ms` | Cold `4771.14 ms`; warm (`n=18`) mean `48.33 ms`, p95 `64.59 ms`, max `85.31 ms` | **PASS** |
-| **U9-3.** Request logging & `/metrics` | `100%` `X-Response-Time-Ms`, `requests.jsonl` & `/metrics` match | `100%` headers, `27` session requests, `26` logged pre-`/metrics` | `100%` headers, `27` session requests, `54` cumulative `requests.jsonl` pre-`/metrics` | **PASS** |
+| Criterion ([criteria.md](criteria.md)) | Target | Measured (`PID 94519`) | Verdict |
+|---|---|---|---|
+| **6.** Gunicorn startup & `/health` RSS | `< 2000 ms`, pre `< 100 MiB`, post `600–1200 MiB` | `23.4 ms`, pre `35.61 MiB`, post `859.98 MiB` | **PASS** |
+| **7.** Cold vs. warm `/submit` & 10-run cost | Cold `< 30000 ms`, 10 warm `< 2500 ms`, mean `< 150 ms` | Cold `4567.17 ms`, warm mean `48.61 ms` (`0.0486 s`), max `64.56 ms` | **PASS** |
+| **8.** Request logging & `/metrics` | `100%` headers + schema, exact `requests_total` | Headers `100%`, schema `True`, `requests_total=29` (expected `29`) | **PASS** |
+| **9.** Failure-path resilience & logging | `400`, `413`, `>= 2x 429`, `503` JSON + logged | `400`, `413`, `429 x2`, mocked `503` (`DetectorUnavailable`), all logged | **PASS** |
+| **10.** Unit 7/8 eval regression guard | `0` `500`s, `<=1/10` FP, `15/15` appeals, `30/30` bad-input | `0` `500`s, `0/10` FP across 3 trials, `15/15` appeals, `30/30` `400`/`413` | **PASS** |
 
 Rate-limit burst verification under `gunicorn` (12 rapid `/submit` requests from one `creator_id`):
 
@@ -1303,16 +1305,18 @@ After fixing both, the full clean-clone sequence (`git clone` -> `python3.13 -m 
 {"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/appeal", "status": 200, "duration_ms": 2.49, "cpu_ms": 2.49, "worker_pid": 94162, "input": {"content_id": "d2313b9e-fe5b-412d-a5ed-6811037c590d", "reasoning_chars": 39}, "output": {"ok": true, "content_id": "d2313b9e-fe5b-412d-a5ed-6811037c590d", "status": "under_review", "message": "Appeal recorded successfully. The submission is now under review."}, "remote_addr": "127.0.0.1", "content_length": 110, "server": "gunicorn"}
 ```
 
-### Logged Failures (`400`, `413`, and `429` in `logs/requests.jsonl` & `logs/audit.jsonl`)
+### Logged Failures (`400`, `413`, `429`, and `503` in `logs/requests.jsonl` & `logs/audit.jsonl`)
 
 ```json
 {"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 400, "duration_ms": 0.45, "cpu_ms": 0.46, "worker_pid": 94162, "input": {"creator_id": "u9_bad_empty_1795768243", "text_chars": 0, "text_preview": ""}, "output": {"error": "bad_request", "message": "Field 'text' must be a non-empty string."}, "remote_addr": "127.0.0.1", "content_length": 53, "server": "gunicorn"}
 {"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 413, "duration_ms": 0.67, "cpu_ms": 0.67, "worker_pid": 94162, "input": {"creator_id": "u9_bad_big_1795768243", "text_chars": 50001, "text_preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}, "output": {"error": "payload_too_large", "message": "Payload exceeds maximum allowed text length of 50,000 characters."}, "remote_addr": "127.0.0.1", "content_length": 50052, "server": "gunicorn"}
 {"timestamp": "2026-11-27T08:30:44+00:00", "method": "POST", "path": "/submit", "status": 429, "duration_ms": 0.66, "cpu_ms": 0.66, "worker_pid": 94162, "input": {"creator_id": "u9_flood_1795768243", "text_chars": 154, "text_preview": "Before starting work on a pull request, I sync my local repo"}, "output": {"error": "rate_limited", "message": "Too many submissions. Try again shortly."}, "remote_addr": "127.0.0.1", "content_length": 203, "server": "gunicorn"}
+{"timestamp": "2026-11-27T08:35:23+00:00", "method": "POST", "path": "/submit", "status": 503, "duration_ms": 0.85, "cpu_ms": 0.78, "worker_pid": 94530, "input": {"creator_id": "u9_503_1795768522", "text_chars": 34, "text_preview": "Simulated unavailable model check."}, "output": {"error": "service_unavailable", "message": "simulated missing model"}, "remote_addr": "127.0.0.1", "content_length": 81, "server": "flask-dev"}
 ```
 
 ```json
 {"timestamp": "2026-11-27T08:30:44+00:00", "creator_id": "u9_flood_1795768243", "event": "rejected", "status": "rejected", "reason": "rate_limited", "limit": "10 per 1 minute"}
+{"timestamp": "2026-11-27T08:35:23+00:00", "creator_id": "u9_503_1795768522", "event": "rejected", "status": "rejected", "reason": "detector_unavailable", "detail": "simulated missing model"}
 ```
 
 ---
@@ -1321,10 +1325,10 @@ After fixing both, the full clean-clone sequence (`git clone` -> `python3.13 -m 
 
 Provenance Guard uses a local `gpt2` model and local stylometry rules — there is **\$0.00 API spend**. The real cost is **seconds of local compute** (and ~850 MiB of RAM while the model is resident).
 
-- **Measurement method**: After warming `gpt2` on an initial cold `POST /submit` (`4.6756 s` server time / `3.0832 s` CPU time while loading weights from disk), [run_instrument.py](run_instrument.py) executed **10 consecutive warm `POST /submit` requests** (`191–272` characters each, across human, ambiguous, and AI prose) against live `gunicorn` (`PID 94162`) and timed each request server-side with `time.perf_counter()` (`latency_ms`) and client-side end-to-end (`wall_ms`).
-- **10-run individual server durations (seconds)**: `0.0594, 0.0544, 0.0430, 0.0416, 0.0508, 0.0433, 0.0417, 0.0472, 0.0444, 0.0432`
-- **Average cost per warm run**: **`0.0469 s` (`46.88 ms`) of server compute** (`0.0497 s` end-to-end HTTP wall time; ~`0.077 s` CPU-thread time across PyTorch intra-op threads).
-- **Cold first-request startup cost (once per worker)**: **`4.6756 s` (`4675.64 ms`)** to load `gpt2` (`525 MB` weights) into RAM (`850.81 MiB` peak RSS). Report saved in [results/prod_run_2026-11-27_0230_session3_cost.md](results/prod_run_2026-11-27_0230_session3_cost.md).
+- **Measurement method**: After warming `gpt2` on an initial cold `POST /submit` (`4.5679 s` server time while loading weights from disk), [run_instrument.py](run_instrument.py) executed **10 consecutive warm `POST /submit` requests** (`191–272` characters each, across human, ambiguous, and AI prose) against live `gunicorn` (`PID 94519`) and timed each request server-side with `time.perf_counter()` (`latency_ms`) and client-side end-to-end (`wall_ms`).
+- **10-run individual server durations (seconds)**: `0.0498, 0.0486, 0.0435, 0.0487, 0.0526, 0.0428, 0.0646, 0.0471, 0.0457, 0.0427`
+- **Average cost per warm run**: **`0.0486 s` (`48.61 ms`) of server compute** (`0.0520 s` end-to-end HTTP wall time). (Session 3 earlier measured `0.0469 s` / `46.88 ms`.)
+- **Cold first-request startup cost (once per worker)**: **`4.5679 s` (`4567.90 ms`)** to load `gpt2` (`525 MB` weights) into RAM (`859.98 MiB` peak RSS). Report saved in [results/prod_run_2026-11-27_0235_final_u9.md](results/prod_run_2026-11-27_0235_final_u9.md).
 
 ---
 
