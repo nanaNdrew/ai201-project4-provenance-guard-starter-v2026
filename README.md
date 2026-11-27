@@ -1131,7 +1131,9 @@ If this ran in production, I would keep the unsure band wide and never issue an 
 
 <!-- ═══════════════════════ UNIT 9 — DEPLOY AND INSTRUMENT (SHAPE A) ═══════════════════════ -->
 
-## Unit 9 — Deploy and Instrument (Shape A · Path B)
+## Capstone
+
+### Unit 9 — Deploy and Instrument (Shape A · Path B)
 
 ### Why Path B (Local with Logs) Instead of a 512 MB Free Host
 
@@ -1429,12 +1431,39 @@ After fixing both, the full clean-clone sequence (`git clone` -> `python3.13 -m 
 
 ## What It Costs
 
-Provenance Guard uses a local `gpt2` model and local stylometry rules — there is **\$0.00 API spend**. The real cost is **seconds of local compute** (and ~850 MiB of RAM while the model is resident).
+Provenance Guard uses a local `gpt2` model and local stylometry rules — there is **`$0.00` API spend**. The real cost is **seconds of local compute** (and ~864–871 MiB of RAM while the model is resident).
 
-- **Measurement method**: After warming `gpt2` on an initial cold `POST /submit` (`4.5679 s` server time while loading weights from disk), [run_instrument.py](run_instrument.py) executed **10 consecutive warm `POST /submit` requests** (`191–272` characters each, across human, ambiguous, and AI prose) against live `gunicorn` (`PID 94519`) and timed each request server-side with `time.perf_counter()` (`latency_ms`) and client-side end-to-end (`wall_ms`).
-- **10-run individual server durations (seconds)**: `0.0498, 0.0486, 0.0435, 0.0487, 0.0526, 0.0428, 0.0646, 0.0471, 0.0457, 0.0427`
-- **Average cost per warm run**: **`0.0486 s` (`48.61 ms`) of server compute** (`0.0520 s` end-to-end HTTP wall time). (Session 3 earlier measured `0.0469 s` / `46.88 ms`.)
-- **Cold first-request startup cost (once per worker)**: **`4.5679 s` (`4567.90 ms`)** to load `gpt2` (`525 MB` weights) into RAM (`859.98 MiB` peak RSS). Report saved in [results/prod_run_2026-11-27_0235_final_u9.md](results/prod_run_2026-11-27_0235_final_u9.md).
+- **Measurement method**: After warming `gpt2` on an initial cold `POST /submit` (`4.25–4.63 s` server time while loading weights from disk), [run_instrument.py](run_instrument.py) executed **10 consecutive warm `POST /submit` requests** (`191–272` characters each, across human, ambiguous, and AI prose) against live `gunicorn` in each of three separate runs (`PIDs 95052, 95103, 95165`) and timed every call server-side with `time.perf_counter()` (`latency_ms`) and client-side end-to-end (`wall_ms`).
+- **10-run individual server durations in After Run 3 (`PID 95165`, seconds)**: `0.0520, 0.0448, 0.0452, 0.0405, 0.0532, 0.0425, 0.0483, 0.0432, 0.0404, 0.0430`
+- **Measured per-run compute cost**: **`0.0453 s` (`45.31 ms`)** in After Run 3, and **`0.0452 s` (`45.16 ms`)** averaged across all 30 warm After runs (`0.0456 s`, `0.0446 s`, `0.0453 s`; `0.0479 s` average HTTP wall time).
+- **Cold first-request startup cost (once per worker)**: **`4.6329 s`** (`4.2493 s` / `4.5845 s` / `4.6329 s` across After Runs 1–3) to load `gpt2` (`525 MB` weights) into RAM (`864.36–871.28 MiB` peak RSS). Report saved in [results/prod_run_2026-11-27_0244_after_r3.md](results/prod_run_2026-11-27_0244_after_r3.md).
+- **Cost for 100 people a day**: At 5 submissions per person per day (`100 × 5 = 500` runs/day), the service consumes `500 × 0.0452 s = 22.60 s/day` of CPU compute (`0.026%` of an 86,400 s day) and `500 × $0.00 = $0.00/day` in API spend, or about `$0.23/day` (`$7.00 / 30`) for a 1 GiB RAM VPS capable of keeping `gpt2` resident.
+
+---
+
+### What's Still Broken
+
+All five Unit 9 criteria (`6–10`) were **MET** across all three Before and After runs, which means two targets were set too loosely:
+- **Criterion 7** (`< 150 ms` warm mean, `< 2,500 ms` warm max) gave `3×` more slack than necessary against actual `44.60–45.58 ms` means and hid a `270.10 ms` tail outlier in Before Run 2; I would tighten it to **warm mean `< 60 ms` (`0.060 s`) and warm max `< 150 ms`** (`p95 < 80 ms`).
+- **Criterion 6** (`/health < 2,000 ms`) masked linear log-scanning overhead before the `_count_jsonl` fix (`8.64 ms` pre-load mean), and even after the fix a cold-cache pre-load `/health` still scans raw bytes on disk (`5.52–9.83 ms`); I would tighten `/health` to **`< 10 ms` independent of log age**.
+- Meanwhile, `POST /appeal` and `GET /metrics` still call `audit.read_entries()` (`json.loads()` across the entire `audit.jsonl` file), and `Flask-Limiter` still uses `memory://`, meaning rate-limit counters reset on worker restarts.
+
+**What I would do next if this were real:**
+If this were real and I had one more unit, the first thing I would do is replace `logs/audit.jsonl` full-file reads and `memory://` rate-limit storage with SQLite (indexed by `content_id`) and Redis. Even after fixing `/health`, every `POST /appeal` and `GET /metrics` call still parses the entire growing audit file from line 1, and in-memory rate limits reset whenever the `gunicorn` worker restarts.
+
+---
+
+### How I Used AI
+
+**Moment 1 (Environment & cross-platform RSS instrumentation)**
+- *What I asked for:* How to expose process memory usage inside `GET /health` without spawning external shell commands and how to configure `gunicorn` defaults for local Path B execution.
+- *What came back:* Suggestions to shell out to `ps` or read Linux `/proc/self/status`, and bind `gunicorn` to `0.0.0.0:5000`.
+- *What I changed:* `ps` failed inside the sandbox and `/proc` does not exist on macOS, while `0.0.0.0:5000` collided with macOS AirPlay Receiver. I implemented `_process_rss_mb()` in `app.py` using `resource.getrusage(resource.RUSAGE_SELF).ru_maxrss` with an explicit macOS-bytes vs. Linux-kilobytes divisor, defaulted `gunicorn.conf.py` to `0.0.0.0:8000`, and updated `RUNNING.md` to specify `python3.13` after testing a clean clone caught Homebrew `python3` resolving to unsupported `3.14.6`.
+
+**Moment 2 (`GET /health` $O(N)$ scaling diagnosis & fix)**
+- *What I asked for:* Why `GET /health` latency was creeping upward across Runs 1–3 (`3.58 ms` → `6.94 ms` → `6.06 ms` post-load) even though `POST /ping` stayed at `0.20 ms`.
+- *What came back:* Options ranging from caching counts in memory to removing log counts from `/health` altogether.
+- *What I changed:* Dropping the counts would break operational observability, and an in-memory counter would drift if `audit.py::clear()` or another process modified the files. I added `audit.py::_count_jsonl` (`count_entries` and `count_request_entries`) to scan byte newlines without calling `json.loads()` on every historical line, dropping post-load `/health` mean latency from `5.53 ms` to `1.06 ms` (`5.2×` faster) while preserving the exact `/health` JSON schema.
 
 ---
 
