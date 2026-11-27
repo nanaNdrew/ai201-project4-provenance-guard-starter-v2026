@@ -1172,17 +1172,79 @@ gunicorn -c gunicorn.conf.py app:app
 
 ---
 
-### Operational Criteria & Results Across Five Numbered Criteria (`Criteria 6–10`)
+### Unit 9 Run Log (Three Separate `gunicorn` Runs — `Criteria 6–10`)
 
-Final post-criteria verification executed against live `gunicorn` (`PID 94519`) via [run_instrument.py](run_instrument.py) ([results/prod_run_2026-11-27_0235_final_u9.md](results/prod_run_2026-11-27_0235_final_u9.md)) and [run_eval.py](run_eval.py) ([results/run_2026-11-27_0235_final_u9_eval.md](results/run_2026-11-27_0235_final_u9_eval.md)), building on earlier Sessions 1–3 (`PIDs 93252, 93334, 94162`):
+Each run started a fresh `gunicorn -c gunicorn.conf.py app:app` process and executed [run_instrument.py](run_instrument.py) (`--test-rate-limit`) plus [run_eval.py](run_eval.py):
+- **Run 1 (`PID 94519`)**: [results/prod_run_2026-11-27_0235_final_u9.md](results/prod_run_2026-11-27_0235_final_u9.md) · [results/run_2026-11-27_0235_final_u9_eval.md](results/run_2026-11-27_0235_final_u9_eval.md)
+- **Run 2 (`PID 94763`)**: [results/prod_run_2026-11-27_0238_final_u9_r2.md](results/prod_run_2026-11-27_0238_final_u9_r2.md) · [results/run_2026-11-27_0238_final_u9_eval_r2.md](results/run_2026-11-27_0238_final_u9_eval_r2.md)
+- **Run 3 (`PID 94810`)**: [results/prod_run_2026-11-27_0238_final_u9_r3.md](results/prod_run_2026-11-27_0238_final_u9_r3.md) · [results/run_2026-11-27_0238_final_u9_eval_r3.md](results/run_2026-11-27_0238_final_u9_eval_r3.md)
 
-| Criterion ([criteria.md](criteria.md)) | Target | Measured (`PID 94519`) | Verdict |
-|---|---|---|---|
-| **6.** Gunicorn startup & `/health` RSS | `< 2000 ms`, pre `< 100 MiB`, post `600–1200 MiB` | `23.4 ms`, pre `35.61 MiB`, post `859.98 MiB` | **PASS** |
-| **7.** Cold vs. warm `/submit` & 10-run cost | Cold `< 30000 ms`, 10 warm `< 2500 ms`, mean `< 150 ms` | Cold `4567.17 ms`, warm mean `48.61 ms` (`0.0486 s`), max `64.56 ms` | **PASS** |
-| **8.** Request logging & `/metrics` | `100%` headers + schema, exact `requests_total` | Headers `100%`, schema `True`, `requests_total=29` (expected `29`) | **PASS** |
-| **9.** Failure-path resilience & logging | `400`, `413`, `>= 2x 429`, `503` JSON + logged | `400`, `413`, `429 x2`, mocked `503` (`DetectorUnavailable`), all logged | **PASS** |
-| **10.** Unit 7/8 eval regression guard | `0` `500`s, `<=1/10` FP, `15/15` appeals, `30/30` bad-input | `0` `500`s, `0/10` FP across 3 trials, `15/15` appeals, `30/30` `400`/`413` | **PASS** |
+| Criterion | Target | Run 1 | Run 2 | Run 3 | Verdict |
+|---|---|---|---|---|---|
+| **6.** Gunicorn startup & `/health` RSS | `< 2000 ms`, pre `< 100 MiB`, post `600–1200 MiB` | `23.4 ms`, `35.61 -> 859.98 MiB` | `27.12 ms`, `35.39 -> 861.28 MiB` | `21.76 ms`, `35.67 -> 745.69 MiB` | **MET** |
+| **7.** Cold vs. warm `/submit` & 10-run cost | Cold `< 30000 ms`, 10/10 warm `< 2500 ms`, mean `< 150 ms` | Cold `4567.17 ms`, `10/10` warm (mean `48.61 ms` / `0.0486 s`, max `64.56 ms`) | Cold `4736.02 ms`, `10/10` warm (mean `46.52 ms` / `0.0465 s`, max `54.04 ms`) | Cold `4668.36 ms`, `10/10` warm (mean `46.62 ms` / `0.0466 s`, max `59.45 ms`) | **MET** |
+| **8.** Request logging & `/metrics` | `100%` headers + schema, exact `requests_total` | `100%`, `29/29` | `100%`, `29/29` | `100%`, `29/29` | **MET** |
+| **9.** Failure-path resilience & logging | `4 of 4` (`400`, `413`, `>= 2x 429`, `503`) JSON + logged | `4/4` (`429 x2`, all logged) | `4/4` (`429 x2`, all logged) | `4/4` (`429 x2`, all logged) | **MET** |
+| **10.** Unit 7/8 eval regression guard | `0` `500`s, `<=1/10` FP, `15/15` appeals, `30/30` bad-input | `0` `500`s, `0/10` FP, `15/15`, `30/30` | `0` `500`s, `0/10` FP, `15/15`, `30/30` | `0` `500`s, `0/10` FP, `15/15`, `30/30` | **MET** |
+
+#### Real Output per Criterion (Run 3 — `PID 94810`)
+
+- **Criterion 6** — produced by `app.py::health` (`GET /health` before and after model load):
+
+```json
+{
+  "detector_loaded": true,
+  "detector_model": "gpt2",
+  "log_entries": 1134,
+  "model_load_ms": 4667.16,
+  "ok": true,
+  "pid": 94810,
+  "rate_limiting": true,
+  "request_log_entries": 676,
+  "requests_total": 28,
+  "rss_mb": 745.69,
+  "server": "gunicorn",
+  "uptime_seconds": 17.33
+}
+```
+
+- **Criterion 7** — produced by `run_instrument.py::main` and `app.py::submit` (cold load + 10 warm runs):
+
+```text
+Cold POST /submit: 4668.36 ms (cold_start=True, model_ms=4667.16, style_ms=0.66)
+10 warm server durations (s): 0.0595, 0.0538, 0.0428, 0.0402, 0.0530, 0.0425, 0.0421, 0.0431, 0.0441, 0.0451
+Average server compute time per run: 0.0466 s (46.62 ms) | Average HTTP wall time: 0.0497 s
+```
+
+- **Criterion 8** — produced by `app.py::metrics` (`GET /metrics`) and `audit.py::log_request` (`logs/requests.jsonl`):
+
+```json
+{"timestamp": "2026-11-27T08:38:48+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 4669.84, "cpu_ms": 3139.6, "worker_pid": 94810, "input": {"creator_id": "u9_cold_1795768724", "text_chars": 154, "text_preview": "Before starting work on a pull request, I sync my local repo"}, "output": {"content_id": "dc54fb88-1744-4781-acd8-ebffddb7556d", "guess": "unsure", "combined_score": 0.5152, "confidence": 0.03}, "remote_addr": "127.0.0.1", "content_length": 202, "server": "gunicorn", "scored": true, "cold_start": true, "model_ms": 4667.16, "style_ms": 0.66, "input_chars": 154, "guess": "unsure"}
+```
+
+```json
+"session": {"requests_total": 29, "route_counts": {"/appeal": 1, "/health": 2, "/ping": 1, "/submit": 25}, "status_counts": {"200": 25, "400": 1, "413": 1, "429": 2}}
+```
+
+- **Criterion 9** — produced by `app.py::submit`, `app.py::rate_limited`, and `audit.py::log_rejection` / `audit.py::log_request` (`400`, `413`, `429`, and mocked `503`):
+
+```json
+{"timestamp": "2026-11-27T08:38:57+00:00", "method": "POST", "path": "/submit", "status": 400, "duration_ms": 0.24, "cpu_ms": 0.24, "worker_pid": 94810, "input": {"creator_id": "eval_bad_whitespace", "text_chars": 9, "text_preview": "    \t\n   "}, "output": {"error": "bad_request", "message": "Field 'text' must be a non-empty string."}, "remote_addr": "127.0.0.1", "content_length": 60, "server": "gunicorn"}
+{"timestamp": "2026-11-27T08:38:57+00:00", "method": "POST", "path": "/submit", "status": 413, "duration_ms": 0.66, "cpu_ms": 0.63, "worker_pid": 94810, "input": {"creator_id": "eval_bad_oversized", "text_chars": 60000, "text_preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}, "output": {"error": "payload_too_large", "message": "Payload exceeds maximum allowed text length of 50,000 characters."}, "remote_addr": "127.0.0.1", "content_length": 60048, "server": "gunicorn"}
+```
+
+```text
+Rate-limit burst under gunicorn: 200 200 200 200 200 200 200 200 200 200 429 429
+Mocked DetectorUnavailable check (run_instrument.py::main -> app.py::submit): HTTP 503 {"error": "service_unavailable"}
+```
+
+- **Criterion 10** — produced by `run_eval.py::main` calling `app.py::submit` and `app.py::appeal` under `gunicorn` (`PID 94810`):
+
+```text
+my own writing  (criterion 1): trial 1-3 -> 0/10 high-confidence AI across all 3 trials
+appeal pathway  (criterion 4): trial 1-3 -> under_review, under_review, under_review, under_review, under_review
+bad input resilience (criterion 5): trial 1-3 -> 400, 400, 400, 400, 400, 400, 400, 413, 400, 400
+```
 
 Rate-limit burst verification under `gunicorn` (12 rapid `/submit` requests from one `creator_id`):
 
