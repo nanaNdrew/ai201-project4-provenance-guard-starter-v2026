@@ -1133,48 +1133,103 @@ If this ran in production, I would keep the unsure band wide and never issue an 
 
 ## Capstone
 
-### Unit 9 — Deploy and Instrument (Shape A · Path B)
+### **What This Extends**
 
-### Why Path B (Local with Logs) Instead of a 512 MB Free Host
+This extends **Provenance Guard** (Project 4: the local AI-writing detection web service built in Units 7–8 with `POST /submit`, `POST /appeal`, `GET /log`, `GET /health`, GPT-2 perplexity scoring, stylometric analysis, and per-creator rate limiting).
 
-Free hosting tiers cap process memory at **512 MiB** and wipe local disk on idle spin-down. Provenance Guard loads `torch` (`2.15.0`) and `gpt2` (`525 MB` on disk at `~/.cache/huggingface/hub/models--gpt2`) locally in-process. Measured directly via `GET /health` (`resource.getrusage` `ru_maxrss`) under `gunicorn`:
-
-| Stage | Measured Peak RSS | Notes |
-|---|---|---|
-| Before first `/submit` (`detector_loaded: false`) | `35.48 – 35.64 MiB` | `gunicorn` + Flask + `flask-limiter` |
-| After loading `gpt2` (`detector_loaded: true`) | `766.39 – 793.06 MiB` | Exceeds 512 MiB free tier by ~254–281 MiB |
-
-Because a single worker already consumes ~766–793 MiB, this service takes **Path B — reproducible local production deployment under `gunicorn` with committed structured logs**.
+What is new in Unit 9:
+- **Production WSGI run path** ([gunicorn.conf.py](gunicorn.conf.py)): runs the service under `gunicorn` (`gthread`, `1` worker, `4` threads, `120 s` timeout, `0.0.0.0:8000`) instead of Flask's development server.
+- **Full-request telemetry & latency headers** ([app.py](app.py), [audit.py](audit.py)): every request attaches `X-Response-Time-Ms` and writes a thread- and process-safe (`threading.Lock` + `fcntl.flock`) structured record to `logs/requests.jsonl` with `duration_ms`, `cpu_ms`, `input`, and `output`.
+- **Stage timing & live operational endpoints**: `POST /submit` reports `model_ms`, `style_ms`, `latency_ms`, and `cold_start`; `GET /health` reports `server`, `pid`, `uptime_seconds`, and `rss_mb`; and `GET /metrics` exposes session status counts, route counts, cold vs. warm latency percentiles, and `audit.jsonl` totals.
+- **Failure-path resilience & measurement runner** ([app.py](app.py), [run_instrument.py](run_instrument.py)): catches `DetectorUnavailable` (`503`) and unexpected exceptions (`500`) as structured JSON + log entries alongside `400`/`413`/`429`, and automates 10-run latency/cost and failure checks.
 
 ---
 
-### Reproducible Environment & Run Path
+### **The Shape**
 
-- **Python**: `3.13.16` (`requirements.txt` supports `3.11`, `3.12`, `3.13`)
-- **Pinned dependencies** ([requirements.txt](requirements.txt)): `flask>=3.0,<4.0`, `flask-limiter>=3.5,<4.0`, `requests>=2.31,<3.0`, `transformers>=4.44,<5.0`, `torch>=2.2,<3.0`, `gunicorn>=21.2,<24.0`, `certifi>=2026.10.19`
-- **Model files**: `gpt2` cached locally (`525 MB` at `~/.cache/huggingface/hub/models--gpt2`)
-- **Production WSGI config** ([gunicorn.conf.py](gunicorn.conf.py)): `bind = "0.0.0.0:8000"` (honors `HOST` / `PORT`, avoids macOS AirPlay on `5000`), `workers = 1`, `threads = 4` (`gthread`), `timeout = 120` (prevents worker timeouts during ~4.8 s cold model load while keeping one `gpt2` instance in RAM and keeping `memory://` rate-limit counters consistent).
+**Shape A — Deploy and instrument.**
 
-Single command to start the production server (documented in [RUNNING.md](RUNNING.md)):
+What was decided to be **out of scope** for this extension:
+- **Path A free-tier cloud hosting**: ruled out before deployment because `torch` + `gpt2` consume `745–871 MiB` resident memory, exceeding the `512 MiB` free tier.
+- **Shape B retries, timeouts, and circuit breakers**: handled graceful `400`/`413`/`429`/`503`/`500` JSON errors and structured logging, but left upstream inference timeouts and async job queues out of scope.
+- **Shape C new detection capabilities or storage migration**: kept Unit 7/8 signals (`detector.py`, `stylometry.py`, `scoring.py`) and JSONL/in-memory rate-limit storage unchanged rather than adding new signals or migrating to SQLite/Redis.
+
+---
+
+### **Running It**
+
+**Path B — local with logs.**
+
+Free hosting tiers cap memory at **512 MiB** and wipe local disk on idle spin-down, whereas Provenance Guard loads `torch` (`2.15.0`) and `gpt2` (`525 MB` on disk at `~/.cache/huggingface/hub/models--gpt2`) locally in-process. Measured directly via `GET /health` (`resource.getrusage` `ru_maxrss`) under `gunicorn`:
+
+| Stage | Measured Peak RSS | Notes |
+|---|---|---|
+| Before first `/submit` (`detector_loaded: false`) | `35.30 – 35.67 MiB` | `gunicorn` + Flask + `flask-limiter` |
+| After loading `gpt2` (`detector_loaded: true`) | `745.69 – 871.28 MiB` | Exceeds `512 MiB` free tier by ~`234–359 MiB` |
+
+- **Environment**: Python `3.13.16` (supports `3.11–3.13`, not `3.14`), pinned dependencies in [requirements.txt](requirements.txt) (`flask>=3.0,<4.0`, `flask-limiter>=3.5,<4.0`, `requests>=2.31,<3.0`, `transformers>=4.44,<5.0`, `torch>=2.2,<3.0`, `gunicorn>=21.2,<24.0`, `certifi>=2026.10.19`), and `gpt2` weights (`525 MB`).
+- **Start command**:
 
 ```bash
 gunicorn -c gunicorn.conf.py app:app
 ```
 
----
-
-### Operational Instrumentation Added
-
-1. **Per-request timing & HTTP header (`app.py`)**: `@app.before_request` and `@app.after_request` measure total request duration and attach `X-Response-Time-Ms` to every response (including `400`, `413`, and `429` rejections).
-2. **Stage-level breakdown (`app.py::submit`, `logs/audit.jsonl`)**: `/submit` separates `model_ms` (`detector.model_signal`), `style_ms` (`stylometry.style_signal`), `latency_ms`, `cold_start`, and `input_chars`, recording them in the response JSON and `logs/audit.jsonl`.
-3. **Full-request structured telemetry (`logs/requests.jsonl`, `audit.py::log_request`)**: Every HTTP request logs `timestamp`, `method`, `path`, `status`, `latency_ms`, `worker_pid`, `remote_addr`, `content_length`, and `server` (`gunicorn`) using `threading.Lock` + `fcntl.flock` for thread- and process-safe appends.
-4. **Live operational endpoints**:
-   - `GET /health`: returns `server`, `pid`, `uptime_seconds`, `rss_mb`, `detector_loaded`, `model_load_ms`, `rate_limiting`, `requests_total`, `log_entries`, and `request_log_entries`.
-   - `GET /metrics`: returns live session `status_counts`, `route_counts`, cold vs. warm `/submit` latency percentiles (`min_ms`, `mean_ms`, `p50_ms`, `p95_ms`, `max_ms`), `mean_model_ms`, `mean_style_ms`, and `audit_summary`.
+Full clean-checkout setup, verification commands (`run_instrument.py`, `run_eval.py --url http://127.0.0.1:8000`), and environment variables are documented in [RUNNING.md](RUNNING.md).
 
 ---
 
-### Unit 9 Run Log (Three Separate `gunicorn` Runs — `Criteria 6–10`)
+### **Instrumentation**
+
+Every HTTP request writes a structured JSON line to `logs/requests.jsonl` (`audit.py::log_request`) containing `timestamp`, `method`, `path`, `status`, `duration_ms`, `cpu_ms`, `worker_pid`, `input`, `output`, `remote_addr`, `content_length`, and `server` (`gunicorn`), plus `model_ms`, `style_ms`, `cold_start`, `input_chars`, and `guess` on scored submissions. Rejections (`400`, `413`, `429`), unavailable-model failures (`503`), and unhandled exceptions (`500`) write structured records to both `logs/requests.jsonl` and `logs/audit.jsonl`.
+
+Testing [RUNNING.md](RUNNING.md) on a fresh clone (`/tmp/pg_clean_follow`) caught and fixed two real setup gaps: default Homebrew `python3` resolved to unsupported `3.14.6` (fixed to `python3.13 -m venv .venv`), and `run_eval.py`/`run_attacks.py` defaulted to port `5000` while `gunicorn.conf.py` binds `8000` to avoid macOS AirPlay Receiver (fixed by documenting `--url http://127.0.0.1:8000`). After fixing both, the full clean-clone run passed `test.py` (`9/9`) and answered `GET /health` with HTTP `200`.
+
+**Twelve structured request log entries (`logs/requests.jsonl`, Session 3 — `PID 94162`):**
+
+```json
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 4675.64, "cpu_ms": 3083.16, "worker_pid": 94162, "input": {"creator_id": "u9_cold_1795768238", "text_chars": 154, "text_preview": "Before starting work on a pull request, I sync my local repo"}, "output": {"content_id": "772c9160-e32b-4a78-aaa2-f9671206fc63", "guess": "unsure", "combined_score": 0.5152, "confidence": 0.03}, "remote_addr": "127.0.0.1", "content_length": 202, "server": "gunicorn", "scored": true, "cold_start": true, "model_ms": 4673.67, "style_ms": 0.56, "input_chars": 154, "guess": "unsure"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 59.89, "cpu_ms": 101.32, "worker_pid": 94162, "input": {"creator_id": "u9_human_1_1795768243_1", "text_chars": 239, "text_preview": "When I first started debugging Python programs, I dreaded se"}, "output": {"content_id": "d2313b9e-fe5b-412d-a5ed-6811037c590d", "guess": "unsure", "combined_score": 0.6034, "confidence": 0.21}, "remote_addr": "127.0.0.1", "content_length": 292, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 58.74, "style_ms": 0.15, "input_chars": 239, "guess": "unsure"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 54.84, "cpu_ms": 88.08, "worker_pid": 94162, "input": {"creator_id": "u9_human_2_1795768243_2", "text_chars": 198, "text_preview": "There is a quiet coffee shop two blocks away with squeaky fl"}, "output": {"content_id": "7b6fbc2e-d310-443b-907c-5c6bc3cbc719", "guess": "unsure", "combined_score": 0.5448, "confidence": 0.09}, "remote_addr": "127.0.0.1", "content_length": 251, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 53.74, "style_ms": 0.1, "input_chars": 198, "guess": "unsure"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 43.39, "cpu_ms": 77.25, "worker_pid": 94162, "input": {"creator_id": "u9_human_3_1795768243_3", "text_chars": 203, "text_preview": "Baking sourdough loaves on weekends taught me more patience "}, "output": {"content_id": "f324c4c8-2b89-47f5-a960-c27061aea130", "guess": "human", "combined_score": 0.2669, "confidence": 0.47}, "remote_addr": "127.0.0.1", "content_length": 256, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 42.61, "style_ms": 0.08, "input_chars": 203, "guess": "human"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 41.98, "cpu_ms": 74.27, "worker_pid": 94162, "input": {"creator_id": "u9_unsure_1_1795768243_4", "text_chars": 218, "text_preview": "Caching frequently accessed data in memory reduces database "}, "output": {"content_id": "bb0812cc-26c9-4ca5-912f-55a772e7e235", "guess": "unsure", "combined_score": 0.427, "confidence": 0.15}, "remote_addr": "127.0.0.1", "content_length": 272, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 41.16, "style_ms": 0.09, "input_chars": 218, "guess": "unsure"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 51.2, "cpu_ms": 73.95, "worker_pid": 94162, "input": {"creator_id": "u9_unsure_2_1795768243_5", "text_chars": 191, "text_preview": "Pair programming felt awkward at first because having someon"}, "output": {"content_id": "bb0d52ef-dae9-49fb-9773-891947e1b29f", "guess": "human", "combined_score": 0.2981, "confidence": 0.4}, "remote_addr": "127.0.0.1", "content_length": 245, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 50.37, "style_ms": 0.08, "input_chars": 191, "guess": "human"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 43.73, "cpu_ms": 77.73, "worker_pid": 94162, "input": {"creator_id": "u9_ai_1_1795768243_6", "text_chars": 272, "text_preview": "Artificial intelligence has emerged as a transformative para"}, "output": {"content_id": "c65249f9-2e86-4921-9fb4-5e9ad7eca8e4", "guess": "unsure", "combined_score": 0.5798, "confidence": 0.16}, "remote_addr": "127.0.0.1", "content_length": 322, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 42.8, "style_ms": 0.15, "input_chars": 272, "guess": "unsure"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 42.16, "cpu_ms": 75.23, "worker_pid": 94162, "input": {"creator_id": "u9_ai_2_1795768243_7", "text_chars": 249, "text_preview": "The implementation of the proposed framework requires carefu"}, "output": {"content_id": "7f2a3072-8812-4644-8e90-008bf179f8a8", "guess": "unsure", "combined_score": 0.6459, "confidence": 0.29}, "remote_addr": "127.0.0.1", "content_length": 299, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 41.3, "style_ms": 0.1, "input_chars": 249, "guess": "unsure"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 47.72, "cpu_ms": 64.94, "worker_pid": 94162, "input": {"creator_id": "u9_ai_3_1795768243_8", "text_chars": 228, "text_preview": "Cloud computing offers organizations unprecedented scalabili"}, "output": {"content_id": "0ecac297-8128-4546-b2b7-b3b427f5e5c8", "guess": "unsure", "combined_score": 0.3736, "confidence": 0.25}, "remote_addr": "127.0.0.1", "content_length": 278, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 46.59, "style_ms": 0.1, "input_chars": 228, "guess": "unsure"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 44.77, "cpu_ms": 78.02, "worker_pid": 94162, "input": {"creator_id": "u9_human_4_1795768243_9", "text_chars": 200, "text_preview": "We hiked six miles up the ridge trail under overcast skies. "}, "output": {"content_id": "31e12ee0-ac57-40ad-bfef-3a9833119cac", "guess": "unsure", "combined_score": 0.5244, "confidence": 0.05}, "remote_addr": "127.0.0.1", "content_length": 253, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 43.91, "style_ms": 0.09, "input_chars": 200, "guess": "unsure"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 43.65, "cpu_ms": 62.9, "worker_pid": 94162, "input": {"creator_id": "u9_ai_4_1795768243_10", "text_chars": 229, "text_preview": "Effective cybersecurity strategies require continuous monito"}, "output": {"content_id": "7923d533-bc1a-4581-b7df-f7238c466077", "guess": "unsure", "combined_score": 0.3588, "confidence": 0.28}, "remote_addr": "127.0.0.1", "content_length": 280, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 42.81, "style_ms": 0.08, "input_chars": 229, "guess": "unsure"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/appeal", "status": 200, "duration_ms": 2.49, "cpu_ms": 2.49, "worker_pid": 94162, "input": {"content_id": "d2313b9e-fe5b-412d-a5ed-6811037c590d", "reasoning_chars": 39}, "output": {"ok": true, "content_id": "d2313b9e-fe5b-412d-a5ed-6811037c590d", "status": "under_review", "message": "Appeal recorded successfully. The submission is now under review."}, "remote_addr": "127.0.0.1", "content_length": 110, "server": "gunicorn"}
+```
+
+**Logged failures (`400`, `413`, `429`, and mocked `503` in `logs/requests.jsonl` & `logs/audit.jsonl`):**
+
+```json
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 400, "duration_ms": 0.45, "cpu_ms": 0.46, "worker_pid": 94162, "input": {"creator_id": "u9_bad_empty_1795768243", "text_chars": 0, "text_preview": ""}, "output": {"error": "bad_request", "message": "Field 'text' must be a non-empty string."}, "remote_addr": "127.0.0.1", "content_length": 53, "server": "gunicorn"}
+{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 413, "duration_ms": 0.67, "cpu_ms": 0.67, "worker_pid": 94162, "input": {"creator_id": "u9_bad_big_1795768243", "text_chars": 50001, "text_preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}, "output": {"error": "payload_too_large", "message": "Payload exceeds maximum allowed text length of 50,000 characters."}, "remote_addr": "127.0.0.1", "content_length": 50052, "server": "gunicorn"}
+{"timestamp": "2026-11-27T08:30:44+00:00", "method": "POST", "path": "/submit", "status": 429, "duration_ms": 0.66, "cpu_ms": 0.66, "worker_pid": 94162, "input": {"creator_id": "u9_flood_1795768243", "text_chars": 154, "text_preview": "Before starting work on a pull request, I sync my local repo"}, "output": {"error": "rate_limited", "message": "Too many submissions. Try again shortly."}, "remote_addr": "127.0.0.1", "content_length": 203, "server": "gunicorn"}
+{"timestamp": "2026-11-27T08:35:23+00:00", "method": "POST", "path": "/submit", "status": 503, "duration_ms": 0.85, "cpu_ms": 0.78, "worker_pid": 94530, "input": {"creator_id": "u9_503_1795768522", "text_chars": 34, "text_preview": "Simulated unavailable model check."}, "output": {"error": "service_unavailable", "message": "simulated missing model"}, "remote_addr": "127.0.0.1", "content_length": 81, "server": "flask-dev"}
+```
+
+```json
+{"timestamp": "2026-11-27T08:30:44+00:00", "creator_id": "u9_flood_1795768243", "event": "rejected", "status": "rejected", "reason": "rate_limited", "limit": "10 per 1 minute"}
+{"timestamp": "2026-11-27T08:35:23+00:00", "creator_id": "u9_503_1795768522", "event": "rejected", "status": "rejected", "reason": "detector_unavailable", "detail": "simulated missing model"}
+```
+
+---
+
+### **What It Costs**
+
+Provenance Guard uses a local `gpt2` model and local stylometry rules — there is **`$0.00` API spend**. The real cost is **seconds of local compute** (and ~864–871 MiB of RAM while the model is resident).
+
+- **Measurement method**: After warming `gpt2` on an initial cold `POST /submit` (`4.25–4.63 s` server time while loading weights from disk), [run_instrument.py](run_instrument.py) executed **10 consecutive warm `POST /submit` requests** (`191–272` characters each, across human, ambiguous, and AI prose) against live `gunicorn` in each of three separate runs (`PIDs 95052, 95103, 95165`) and timed every call server-side with `time.perf_counter()` (`latency_ms`) and client-side end-to-end (`wall_ms`).
+- **10-run individual server durations in After Run 3 (`PID 95165`, seconds)**: `0.0520, 0.0448, 0.0452, 0.0405, 0.0532, 0.0425, 0.0483, 0.0432, 0.0404, 0.0430`
+- **Measured per-run compute cost**: **`0.0453 s` (`45.31 ms`)** in After Run 3, and **`0.0452 s` (`45.16 ms`)** averaged across all 30 warm After runs (`0.0456 s`, `0.0446 s`, `0.0453 s`; `0.0479 s` average HTTP wall time).
+- **Cold first-request startup cost (once per worker)**: **`4.6329 s`** (`4.2493 s` / `4.5845 s` / `4.6329 s` across After Runs 1–3) to load `gpt2` (`525 MB` weights) into RAM (`864.36–871.28 MiB` peak RSS). Report saved in [results/prod_run_2026-11-27_0244_after_r3.md](results/prod_run_2026-11-27_0244_after_r3.md).
+- **Cost for 100 people a day**: At 5 submissions per person per day (`100 × 5 = 500` runs/day), the service consumes `500 × 0.0452 s = 22.60 s/day` of CPU compute (`0.026%` of an 86,400 s day) and `500 × $0.00 = $0.00/day` in API spend, or about `$0.23/day` (`$7.00 / 30`) for a 1 GiB RAM VPS capable of keeping `gpt2` resident.
+
+---
+
+### **Run Log and Verdicts**
 
 Each run started a fresh `gunicorn -c gunicorn.conf.py app:app` process and executed [run_instrument.py](run_instrument.py) (`--test-rate-limit`) plus [run_eval.py](run_eval.py):
 - **Run 1 (`PID 94519`)**: [results/prod_run_2026-11-27_0235_final_u9.md](results/prod_run_2026-11-27_0235_final_u9.md) · [results/run_2026-11-27_0235_final_u9_eval.md](results/run_2026-11-27_0235_final_u9_eval.md)
@@ -1256,21 +1311,12 @@ Rate-limit burst verification under `gunicorn` (12 rapid `/submit` requests from
 
 ---
 
-### Verdict Review, Diagnosis, and One Targeted Improvement
+### **The Improvement**
 
-#### Honest Review of Targets (`MET` on all five)
+- **Honest target review & diagnosis:** All five criteria (`6–10`) were **MET** across Runs 1, 2, and 3, so two targets were set too loosely: Criterion 7 (`< 150 ms` warm mean, `< 2,500 ms` max) gave `3×` slack against `46.52–48.61 ms` actual means (hiding a `270.10 ms` tail outlier in Run 2), and Criterion 6 (`/health < 2,000 ms`) hid an $O(N)$ scaling leak inside `app.py::health`. Calling `len(audit.read_entries())` and `len(audit.read_request_entries())` ran `json.loads()` on every historical line (`1,032` combined lines at Run 1 → `1,810` at Run 3) on every health check, pushing `/health` to `3.58–6.94 ms` post-load (`7.05–9.80 ms` pre-load) vs. `0.16–0.20 ms` on `/ping`.
+- **What I changed (`perf(unit9)`, commit `84ba168`):** Added `audit.py::_count_jsonl`, `audit.count_entries()`, and `audit.count_request_entries()` to count non-empty lines without calling `json.loads()` on every historical record, and updated `app.py::health` to use them.
 
-All five criteria (`6–10`) were **MET** across Runs 1, 2, and 3. Looking honestly at the numbers, two targets were set too loosely:
-- **Criterion 7 (Warm `/submit` latency SLA)** allowed `< 150 ms` warm mean and `< 2,500 ms` warm max, whereas actual 10-run warm means landed at `46.52–48.61 ms` (`0.0465–0.0486 s`). That `3×` slack hid a `270.10 ms` tail spike during Run 2's rate-limit burst. Tightened target I would set: **warm mean `< 60 ms` (`0.060 s`) and p95 `< 80 ms` (max `< 150 ms`) across 10 warm runs**.
-- **Criterion 6 (`/health` latency `< 2,000 ms`)** also hid an $O(N)$ scaling flaw visible inside the logs:
-  - **Stage:** `app.py::health` (`GET /health`) calling `len(audit.read_entries())` and `len(audit.read_request_entries())`.
-  - **Mechanism:** `read_entries()` and `read_request_entries()` opened both JSONL files and ran `json.loads()` on every historical line (`1,032` combined lines at Run 1 → `1,810` at Run 3) on every health check just to return two integer counts. As a result, `GET /health` server `X-Response-Time-Ms` degraded to `7.05–9.80 ms` (pre-load) and `3.58–6.94 ms` (post-load) — `18–49×` slower than `POST /ping` (`0.16–0.20 ms`) — and would keep slowing linearly as logs grow.
-
-#### One Improvement (`perf(unit9)`, commit `84ba168`)
-
-Added `audit.py::_count_jsonl`, `audit.count_entries()`, and `audit.count_request_entries()` to count non-empty lines without calling `json.loads()` on every historical record, and updated `app.py::health` to use them.
-
-#### Unit 9 Run Log — After (`after_r1`, `after_r2`, `after_r3`)
+#### Second Run Log — After (`after_r1`, `after_r2`, `after_r3`)
 
 - **After Run 1 (`PID 95052`)**: [results/prod_run_2026-11-27_0241_after_r1.md](results/prod_run_2026-11-27_0241_after_r1.md) · [results/run_2026-11-27_0241_after_eval_r1.md](results/run_2026-11-27_0241_after_eval_r1.md)
 - **After Run 2 (`PID 95103`)**: [results/prod_run_2026-11-27_0242_after_r2.md](results/prod_run_2026-11-27_0242_after_r2.md) · [results/run_2026-11-27_0242_after_eval_r2.md](results/run_2026-11-27_0242_after_eval_r2.md)
@@ -1300,160 +1346,19 @@ Added `audit.py::_count_jsonl`, `audit.count_entries()`, and `audit.count_reques
 
 ---
 
-### Committed Run Records (Session 2 — `PID 93334`)
-
-#### 1. Gunicorn startup & access log excerpt
-
-```text
-[2026-11-27 02:21:39 -0600] [93331] [INFO] Starting gunicorn 23.0.0
-[2026-11-27 02:21:39 -0600] [93331] [INFO] Listening at: http://0.0.0.0:8000 (93331)
-[2026-11-27 02:21:39 -0600] [93331] [INFO] Using worker: gthread
-[2026-11-27 02:21:39 -0600] [93334] [INFO] Booting worker with pid: 93334
-127.0.0.1 - - [27/Nov/2026:02:21:59 -0600] "GET /health HTTP/1.1" 200 234 "-" "python-requests/2.34.2"
-127.0.0.1 - - [27/Nov/2026:02:21:59 -0600] "POST /ping HTTP/1.1" 200 66 "-" "python-requests/2.34.2"
-127.0.0.1 - - [27/Nov/2026:02:22:04 -0600] "POST /submit HTTP/1.1" 200 449 "-" "python-requests/2.34.2"
-127.0.0.1 - - [27/Nov/2026:02:22:04 -0600] "POST /appeal HTTP/1.1" 200 166 "-" "python-requests/2.34.2"
-127.0.0.1 - - [27/Nov/2026:02:22:04 -0600] "POST /submit HTTP/1.1" 400 77 "-" "python-requests/2.34.2"
-127.0.0.1 - - [27/Nov/2026:02:22:04 -0600] "POST /submit HTTP/1.1" 413 108 "-" "python-requests/2.34.2"
-127.0.0.1 - - [27/Nov/2026:02:22:05 -0600] "POST /submit HTTP/1.1" 429 104 "-" "python-requests/2.34.2"
-127.0.0.1 - - [27/Nov/2026:02:22:05 -0600] "GET /health HTTP/1.1" 200 238 "-" "python-requests/2.34.2"
-127.0.0.1 - - [27/Nov/2026:02:22:05 -0600] "GET /metrics HTTP/1.1" 200 796 "-" "python-requests/2.34.2"
-```
-
-#### 2. `GET /metrics` response (Session 2)
-
-```json
-{
-  "audit_summary": {
-    "appeals_total": 33,
-    "decisions_by_guess": {
-      "ai": 37,
-      "human": 113,
-      "unsure": 243
-    },
-    "decisions_total": 393,
-    "rejections_by_reason": {
-      "malformed_json": 10,
-      "missing_or_empty_text": 62,
-      "payload_too_large": 7,
-      "rate_limited": 20,
-      "text_too_short": 8
-    },
-    "rejections_total": 107,
-    "total_entries": 533
-  },
-  "detector_loaded": true,
-  "detector_model": "gpt2",
-  "model_load_ms": 4768.64,
-  "pid": 93334,
-  "rate_limiting": true,
-  "rss_mb": 766.39,
-  "server": "gunicorn",
-  "session": {
-    "requests_total": 27,
-    "route_counts": {
-      "/appeal": 1,
-      "/health": 2,
-      "/ping": 1,
-      "/submit": 23
-    },
-    "status_counts": {
-      "200": 23,
-      "400": 1,
-      "413": 1,
-      "429": 2
-    },
-    "submit_latency_ms": {
-      "cold_count": 1,
-      "cold_ms": 4771.14,
-      "mean_model_ms": 295.98,
-      "mean_style_ms": 0.09,
-      "warm": {
-        "count": 18,
-        "max_ms": 85.31,
-        "mean_ms": 48.33,
-        "min_ms": 41.31,
-        "p50_ms": 43.72,
-        "p95_ms": 64.59
-      }
-    }
-  },
-  "uptime_seconds": 25.25
-}
-```
-
-#### 3. Structured request log (`logs/requests.jsonl`) & audit log (`logs/audit.jsonl`) excerpts
-
----
-
-## Instrumentation
-
-Every HTTP request writes a structured JSON line to `logs/requests.jsonl` (`audit.py::log_request`) with `timestamp`, `method`, `path`, `status`, `duration_ms`, `cpu_ms`, `worker_pid`, `input`, `output`, `server`, and scoring breakdown (`model_ms`, `style_ms`, `cold_start`, `input_chars`, `guess`) when applicable. Rejections (`400`, `413`, `429`), missing-model errors (`503`), and unexpected internal errors (`500`) are logged to both `logs/requests.jsonl` and `logs/audit.jsonl`.
-
-When testing [RUNNING.md](RUNNING.md) on a fresh clone (`/tmp/pg_clean_follow`), two real setup friction points were caught and fixed:
-1. Default `python3` on this machine resolved to `3.14.6` (unsupported by `test.py` and `torch`), so [RUNNING.md](RUNNING.md) was updated to specify `python3.13 -m venv .venv` (3.11–3.13).
-2. `gunicorn.conf.py` binds `0.0.0.0:8000` (avoiding macOS AirPlay Receiver on `5000`), while `run_eval.py` and `run_attacks.py` default to `127.0.0.1:5000`, so [RUNNING.md](RUNNING.md) now documents `--url http://127.0.0.1:8000` explicitly.
-
-After fixing both, the full clean-clone sequence (`git clone` -> `python3.13 -m venv .venv` -> `pip install -r requirements.txt` -> `python test.py` -> `gunicorn -c gunicorn.conf.py app:app`) passed `9/9` checks and answered `GET /health` with HTTP `200`.
-
-### Ten Structured Request Log Entries (Session 3 — `PID 94162`)
-
-```json
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 4675.64, "cpu_ms": 3083.16, "worker_pid": 94162, "input": {"creator_id": "u9_cold_1795768238", "text_chars": 154, "text_preview": "Before starting work on a pull request, I sync my local repo"}, "output": {"content_id": "772c9160-e32b-4a78-aaa2-f9671206fc63", "guess": "unsure", "combined_score": 0.5152, "confidence": 0.03}, "remote_addr": "127.0.0.1", "content_length": 202, "server": "gunicorn", "scored": true, "cold_start": true, "model_ms": 4673.67, "style_ms": 0.56, "input_chars": 154, "guess": "unsure"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 59.89, "cpu_ms": 101.32, "worker_pid": 94162, "input": {"creator_id": "u9_human_1_1795768243_1", "text_chars": 239, "text_preview": "When I first started debugging Python programs, I dreaded se"}, "output": {"content_id": "d2313b9e-fe5b-412d-a5ed-6811037c590d", "guess": "unsure", "combined_score": 0.6034, "confidence": 0.21}, "remote_addr": "127.0.0.1", "content_length": 292, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 58.74, "style_ms": 0.15, "input_chars": 239, "guess": "unsure"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 54.84, "cpu_ms": 88.08, "worker_pid": 94162, "input": {"creator_id": "u9_human_2_1795768243_2", "text_chars": 198, "text_preview": "There is a quiet coffee shop two blocks away with squeaky fl"}, "output": {"content_id": "7b6fbc2e-d310-443b-907c-5c6bc3cbc719", "guess": "unsure", "combined_score": 0.5448, "confidence": 0.09}, "remote_addr": "127.0.0.1", "content_length": 251, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 53.74, "style_ms": 0.1, "input_chars": 198, "guess": "unsure"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 43.39, "cpu_ms": 77.25, "worker_pid": 94162, "input": {"creator_id": "u9_human_3_1795768243_3", "text_chars": 203, "text_preview": "Baking sourdough loaves on weekends taught me more patience "}, "output": {"content_id": "f324c4c8-2b89-47f5-a960-c27061aea130", "guess": "human", "combined_score": 0.2669, "confidence": 0.47}, "remote_addr": "127.0.0.1", "content_length": 256, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 42.61, "style_ms": 0.08, "input_chars": 203, "guess": "human"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 41.98, "cpu_ms": 74.27, "worker_pid": 94162, "input": {"creator_id": "u9_unsure_1_1795768243_4", "text_chars": 218, "text_preview": "Caching frequently accessed data in memory reduces database "}, "output": {"content_id": "bb0812cc-26c9-4ca5-912f-55a772e7e235", "guess": "unsure", "combined_score": 0.427, "confidence": 0.15}, "remote_addr": "127.0.0.1", "content_length": 272, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 41.16, "style_ms": 0.09, "input_chars": 218, "guess": "unsure"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 51.2, "cpu_ms": 73.95, "worker_pid": 94162, "input": {"creator_id": "u9_unsure_2_1795768243_5", "text_chars": 191, "text_preview": "Pair programming felt awkward at first because having someon"}, "output": {"content_id": "bb0d52ef-dae9-49fb-9773-891947e1b29f", "guess": "human", "combined_score": 0.2981, "confidence": 0.4}, "remote_addr": "127.0.0.1", "content_length": 245, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 50.37, "style_ms": 0.08, "input_chars": 191, "guess": "human"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 43.73, "cpu_ms": 77.73, "worker_pid": 94162, "input": {"creator_id": "u9_ai_1_1795768243_6", "text_chars": 272, "text_preview": "Artificial intelligence has emerged as a transformative para"}, "output": {"content_id": "c65249f9-2e86-4921-9fb4-5e9ad7eca8e4", "guess": "unsure", "combined_score": 0.5798, "confidence": 0.16}, "remote_addr": "127.0.0.1", "content_length": 322, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 42.8, "style_ms": 0.15, "input_chars": 272, "guess": "unsure"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 42.16, "cpu_ms": 75.23, "worker_pid": 94162, "input": {"creator_id": "u9_ai_2_1795768243_7", "text_chars": 249, "text_preview": "The implementation of the proposed framework requires carefu"}, "output": {"content_id": "7f2a3072-8812-4644-8e90-008bf179f8a8", "guess": "unsure", "combined_score": 0.6459, "confidence": 0.29}, "remote_addr": "127.0.0.1", "content_length": 299, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 41.3, "style_ms": 0.1, "input_chars": 249, "guess": "unsure"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 47.72, "cpu_ms": 64.94, "worker_pid": 94162, "input": {"creator_id": "u9_ai_3_1795768243_8", "text_chars": 228, "text_preview": "Cloud computing offers organizations unprecedented scalabili"}, "output": {"content_id": "0ecac297-8128-4546-b2b7-b3b427f5e5c8", "guess": "unsure", "combined_score": 0.3736, "confidence": 0.25}, "remote_addr": "127.0.0.1", "content_length": 278, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 46.59, "style_ms": 0.1, "input_chars": 228, "guess": "unsure"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 44.77, "cpu_ms": 78.02, "worker_pid": 94162, "input": {"creator_id": "u9_human_4_1795768243_9", "text_chars": 200, "text_preview": "We hiked six miles up the ridge trail under overcast skies. "}, "output": {"content_id": "31e12ee0-ac57-40ad-bfef-3a9833119cac", "guess": "unsure", "combined_score": 0.5244, "confidence": 0.05}, "remote_addr": "127.0.0.1", "content_length": 253, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 43.91, "style_ms": 0.09, "input_chars": 200, "guess": "unsure"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 200, "duration_ms": 43.65, "cpu_ms": 62.9, "worker_pid": 94162, "input": {"creator_id": "u9_ai_4_1795768243_10", "text_chars": 229, "text_preview": "Effective cybersecurity strategies require continuous monito"}, "output": {"content_id": "7923d533-bc1a-4581-b7df-f7238c466077", "guess": "unsure", "combined_score": 0.3588, "confidence": 0.28}, "remote_addr": "127.0.0.1", "content_length": 280, "server": "gunicorn", "scored": true, "cold_start": false, "model_ms": 42.81, "style_ms": 0.08, "input_chars": 229, "guess": "unsure"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/appeal", "status": 200, "duration_ms": 2.49, "cpu_ms": 2.49, "worker_pid": 94162, "input": {"content_id": "d2313b9e-fe5b-412d-a5ed-6811037c590d", "reasoning_chars": 39}, "output": {"ok": true, "content_id": "d2313b9e-fe5b-412d-a5ed-6811037c590d", "status": "under_review", "message": "Appeal recorded successfully. The submission is now under review."}, "remote_addr": "127.0.0.1", "content_length": 110, "server": "gunicorn"}
-```
-
-### Logged Failures (`400`, `413`, `429`, and `503` in `logs/requests.jsonl` & `logs/audit.jsonl`)
-
-```json
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 400, "duration_ms": 0.45, "cpu_ms": 0.46, "worker_pid": 94162, "input": {"creator_id": "u9_bad_empty_1795768243", "text_chars": 0, "text_preview": ""}, "output": {"error": "bad_request", "message": "Field 'text' must be a non-empty string."}, "remote_addr": "127.0.0.1", "content_length": 53, "server": "gunicorn"}
-{"timestamp": "2026-11-27T08:30:43+00:00", "method": "POST", "path": "/submit", "status": 413, "duration_ms": 0.67, "cpu_ms": 0.67, "worker_pid": 94162, "input": {"creator_id": "u9_bad_big_1795768243", "text_chars": 50001, "text_preview": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}, "output": {"error": "payload_too_large", "message": "Payload exceeds maximum allowed text length of 50,000 characters."}, "remote_addr": "127.0.0.1", "content_length": 50052, "server": "gunicorn"}
-{"timestamp": "2026-11-27T08:30:44+00:00", "method": "POST", "path": "/submit", "status": 429, "duration_ms": 0.66, "cpu_ms": 0.66, "worker_pid": 94162, "input": {"creator_id": "u9_flood_1795768243", "text_chars": 154, "text_preview": "Before starting work on a pull request, I sync my local repo"}, "output": {"error": "rate_limited", "message": "Too many submissions. Try again shortly."}, "remote_addr": "127.0.0.1", "content_length": 203, "server": "gunicorn"}
-{"timestamp": "2026-11-27T08:35:23+00:00", "method": "POST", "path": "/submit", "status": 503, "duration_ms": 0.85, "cpu_ms": 0.78, "worker_pid": 94530, "input": {"creator_id": "u9_503_1795768522", "text_chars": 34, "text_preview": "Simulated unavailable model check."}, "output": {"error": "service_unavailable", "message": "simulated missing model"}, "remote_addr": "127.0.0.1", "content_length": 81, "server": "flask-dev"}
-```
-
-```json
-{"timestamp": "2026-11-27T08:30:44+00:00", "creator_id": "u9_flood_1795768243", "event": "rejected", "status": "rejected", "reason": "rate_limited", "limit": "10 per 1 minute"}
-{"timestamp": "2026-11-27T08:35:23+00:00", "creator_id": "u9_503_1795768522", "event": "rejected", "status": "rejected", "reason": "detector_unavailable", "detail": "simulated missing model"}
-```
-
----
-
-## What It Costs
-
-Provenance Guard uses a local `gpt2` model and local stylometry rules — there is **`$0.00` API spend**. The real cost is **seconds of local compute** (and ~864–871 MiB of RAM while the model is resident).
-
-- **Measurement method**: After warming `gpt2` on an initial cold `POST /submit` (`4.25–4.63 s` server time while loading weights from disk), [run_instrument.py](run_instrument.py) executed **10 consecutive warm `POST /submit` requests** (`191–272` characters each, across human, ambiguous, and AI prose) against live `gunicorn` in each of three separate runs (`PIDs 95052, 95103, 95165`) and timed every call server-side with `time.perf_counter()` (`latency_ms`) and client-side end-to-end (`wall_ms`).
-- **10-run individual server durations in After Run 3 (`PID 95165`, seconds)**: `0.0520, 0.0448, 0.0452, 0.0405, 0.0532, 0.0425, 0.0483, 0.0432, 0.0404, 0.0430`
-- **Measured per-run compute cost**: **`0.0453 s` (`45.31 ms`)** in After Run 3, and **`0.0452 s` (`45.16 ms`)** averaged across all 30 warm After runs (`0.0456 s`, `0.0446 s`, `0.0453 s`; `0.0479 s` average HTTP wall time).
-- **Cold first-request startup cost (once per worker)**: **`4.6329 s`** (`4.2493 s` / `4.5845 s` / `4.6329 s` across After Runs 1–3) to load `gpt2` (`525 MB` weights) into RAM (`864.36–871.28 MiB` peak RSS). Report saved in [results/prod_run_2026-11-27_0244_after_r3.md](results/prod_run_2026-11-27_0244_after_r3.md).
-- **Cost for 100 people a day**: At 5 submissions per person per day (`100 × 5 = 500` runs/day), the service consumes `500 × 0.0452 s = 22.60 s/day` of CPU compute (`0.026%` of an 86,400 s day) and `500 × $0.00 = $0.00/day` in API spend, or about `$0.23/day` (`$7.00 / 30`) for a 1 GiB RAM VPS capable of keeping `gpt2` resident.
-
----
-
-### What's Still Broken
+### **What's Still Broken**
 
 All five Unit 9 criteria (`6–10`) were **MET** across all three Before and After runs, which means two targets were set too loosely:
 - **Criterion 7** (`< 150 ms` warm mean, `< 2,500 ms` warm max) gave `3×` more slack than necessary against actual `44.60–45.58 ms` means and hid a `270.10 ms` tail outlier in Before Run 2; I would tighten it to **warm mean `< 60 ms` (`0.060 s`) and warm max `< 150 ms`** (`p95 < 80 ms`).
 - **Criterion 6** (`/health < 2,000 ms`) masked linear log-scanning overhead before the `_count_jsonl` fix (`8.64 ms` pre-load mean), and even after the fix a cold-cache pre-load `/health` still scans raw bytes on disk (`5.52–9.83 ms`); I would tighten `/health` to **`< 10 ms` independent of log age**.
-- Meanwhile, `POST /appeal` and `GET /metrics` still call `audit.read_entries()` (`json.loads()` across the entire `audit.jsonl` file), and `Flask-Limiter` still uses `memory://`, meaning rate-limit counters reset on worker restarts.
+- Meanwhile, `POST /appeal` and `GET /metrics` still call `audit.read_entries()` (`json.loads()` across the entire `audit.jsonl` file), and `Flask-Limiter` still uses `memory://`, meaning rate-limit counters reset on worker restarts. I stopped here because `gunicorn` + structured telemetry + `_count_jsonl` already met the Unit 9 deployment SLA without rewriting the storage backend.
 
 **What I would do next if this were real:**
 If this were real and I had one more unit, the first thing I would do is replace `logs/audit.jsonl` full-file reads and `memory://` rate-limit storage with SQLite (indexed by `content_id`) and Redis. Even after fixing `/health`, every `POST /appeal` and `GET /metrics` call still parses the entire growing audit file from line 1, and in-memory rate limits reset whenever the `gunicorn` worker restarts.
 
 ---
 
-### How I Used AI
+### **How I Used AI**
 
 **Moment 1 (Environment & cross-platform RSS instrumentation)**
 - *What I asked for:* How to expose process memory usage inside `GET /health` without spawning external shell commands and how to configure `gunicorn` defaults for local Path B execution.
